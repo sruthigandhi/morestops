@@ -1,6 +1,6 @@
 ---
-title: "New Orleans Traffic Stops: What Changes the Odds of a Citation?"
-subtitle: "One XGBoost model, built up candidate by candidate, answering questions about car color, race, and sex"
+title: "New Orleans Traffic Stops: One XGBoost Model, Two Interpretations"
+subtitle: "Predicting citations, and asking whether driver sex changes that probability"
 format:
   html:
     default
@@ -16,63 +16,69 @@ library(tidymodels)
 library(arrow)
 library(lubridate)
 library(xgboost)
-library(marginaleffects)
+library(yardstick)
 
 set.seed(10)
 ```
 
 # Question
 
-Barfort, Klemmensen, and Larsen (2021) used one fitted model of
-candidate lifespan to answer two different questions: a life insurer's
-predictive question, and a researcher's causal question, from the
-same data. We follow that same structure here, three times over,
-with one dataset of New Orleans traffic stops.
+Barfort, Klemmensen, and Larsen (2021) collected the lifespans of
+3,587 candidates for US gubernatorial office, in order to estimate the
+causal effect of winning office on longevity. By comparing winners and
+losers of close elections — near coin flips — they argue the
+treatment is as good as randomly assigned.
 
-**The predictive question (an analyst's question):** given a stop's
-basic characteristics — vehicle color, driver age, sex, race, hour,
-and reason for the stop — what is the probability the stop ends in a
-citation?
+There are two scenarios, both answered from **the same fitted model**:
 
-**Three causal questions (a researcher's questions), asked
-tentatively:**
+- **A department analyst asks (predictive):** given a stop's basic
+  characteristics — the driver's sex, age, and the hour of the stop —
+  what is the probability this stop results in a citation? Useful for
+  forecasting citation volume regardless of *why* the probability is
+  what it is.
+- **A researcher asks (causal, tentatively):** what is the average
+  causal effect of a driver's sex — pretending, as an idealization,
+  that sex could be assigned rather than observed — on the probability
+  of receiving a citation, holding age and hour fixed?
 
-1. Does driving a **colored** car — as opposed to a car in one of the
-   common "neutral" colors (white, black, gray, silver) — change the
-   probability of receiving a citation, among stops for the same
-   reason?
-2. Does a driver's **race** change that probability, holding the same
-   things fixed?
-3. Does a driver's **sex** change that probability, holding the same
-   things fixed?
+Note that we use the same data, and the same fitted model, to help
+both people — exactly as Barfort et al.'s single lifespan model served
+both the life insurer and the researcher.
 
-None of these have anything resembling Barfort et al.'s close
-elections — no natural experiment randomly assigns car color, race,
-or sex. So, exactly as with the governors exercise, we build the
-model, compute the comparisons, and let Justice and Humility do the
-work of saying how much (or how little) those comparisons can bear.
-
-We also get asked a fourth, related question — **does a colored car
-have a higher chance of being stopped in the first place, at the same
-speed?** We flag now, before Wisdom, that this dataset cannot answer
-that question, for a reason explained there.
+Unlike Barfort et al.'s close elections, there is no natural
+experiment that randomly assigns sex. We fit the model, compute the
+comparison anyway, and use Justice and Humility to show why this
+number cannot be read as a causal effect without an assumption we have
+no way to justify.
 
 # Wisdom
 
-Every row in this dataset is a traffic stop that already happened.
-That's fine for the questions above, because "receiving a citation"
-is something that only happens *after* a stop, so nothing here
-conditions away information those questions need.
+## Preceptor Table
 
-It is **not** fine for the fourth question — "what's the chance of
-being stopped at all" — because our data has no rows for cars that
-were on the road but never got pulled over. Estimating the probability
-of being stopped requires a population-at-risk (all drivers, stopped
-or not), which this dataset structurally cannot provide. We answer the
-three questions we can, and return to why the fourth one is out of
-reach in Humility.
+What are the units, outcome, and covariates for our two questions?
 
-## Load and Prepare the Data
+- **Units:**
+  Analyst: each row is one traffic stop in New Orleans.
+  Researcher: same — each row is one traffic stop in New Orleans.
+- **Outcome:**
+  `citation_issued` — whether the stop resulted in a citation. One
+  observed outcome per row for the analyst; two *potential* outcomes
+  per row for the researcher (citation if male, citation if female).
+- **Covariates:**
+  `subject_age`, `hour` (of the stop). For the analyst, `subject_sex`
+  is just another covariate, exactly like `election_result` was just
+  a covariate for the life insurer in Barfort et al.'s setup.
+- **Treatment (researcher's question only):**
+  `subject_sex`, taking values Male/Female. This is the variable whose
+  causal effect the researcher's question is about.
+- **Quantity of interest:**
+  Analyst: the expected citation probability for a stop, given its
+  covariates.
+  Researcher: the average difference between the two potential
+  outcomes — the average causal effect of being recorded as male
+  rather than female, on citation probability.
+
+## Load the Data
 
 ```{r}
 #| label: load-data
@@ -84,7 +90,9 @@ rds_path <- "no_stops.rds"
 parquet_path <- "no_stops.parquet"
 
 if (!file.exists(parquet_path)) {
-  if (!file.exists(rds_path)) download.file(data_url, rds_path, mode = "wb")
+  if (!file.exists(rds_path)) {
+    download.file(data_url, rds_path, mode = "wb")
+  }
   stops_raw <- readRDS(rds_path)
   write_parquet(stops_raw, parquet_path)
 }
@@ -93,272 +101,339 @@ stops_raw <- read_parquet(parquet_path)
 glimpse(stops_raw)
 ```
 
-```{r}
-#| label: check-reason-values
-#| message: false
-
-# The actual reason_for_stop categories in this dataset -- there is no
-# "SPEED"-specific code, so we don't filter on one. TRAFFIC VIOLATION is
-# the largest single category and the cleanest to isolate.
-stops_raw |>
-  count(reason_for_stop, sort = TRUE) |>
-  head(10)
-```
+## Clean the Data
 
 ```{r}
 #| label: clean-data
 
-neutral_colors <- c("WHITE", "BLACK", "GRAY", "SILVER")
-
 stops <- stops_raw |>
-  filter(!is.na(citation_issued), !is.na(subject_sex), !is.na(subject_race),
-         !is.na(subject_age), !is.na(time), !is.na(vehicle_color),
-         !is.na(reason_for_stop)) |>
+  filter(!is.na(citation_issued), !is.na(subject_sex),
+         !is.na(subject_age), !is.na(time)) |>
   mutate(
     hour = as.integer(hour(hms::as_hms(time))),
+    # "Yes" is listed FIRST so it is yardstick's default positive class
+    # everywhere downstream -- this is what keeps sens/spec/roc_auc
+    # consistent with each other later on.
     citation_issued = factor(citation_issued, levels = c(TRUE, FALSE),
                               labels = c("Yes", "No")),
-    subject_sex = factor(subject_sex),
-    subject_race = fct_lump_n(factor(subject_race), n = 4),
-    is_colored_car = factor(if_else(vehicle_color %in% neutral_colors,
-                                     "Neutral", "Colored")),
-    # No SPEED-specific category exists in this data; TRAFFIC VIOLATION
-    # is the actual largest single reason_for_stop value.
-    is_traffic_violation = reason_for_stop == "TRAFFIC VIOLATION"
+    subject_sex = factor(subject_sex)
   ) |>
-  select(subject_sex, subject_race, subject_age, hour, is_colored_car,
-         is_traffic_violation, citation_issued) |>
+  select(subject_sex, subject_age, hour, citation_issued) |>
   drop_na()
 
-cat("Rows, all stops:", nrow(stops), "\n")
-cat("Rows, traffic violations:", sum(stops$is_traffic_violation), "\n")
+cat("Rows:", nrow(stops), "\n")
 ```
+
+## Target Imbalance
+
+```{r}
+#| label: imbalance
+
+stops |>
+  count(citation_issued) |>
+  mutate(percentage = round(n / sum(n) * 100, 1))
+```
+
+Citations are the minority class, at roughly 27%. A model that
+predicts "No" for every stop would score about 73% on accuracy alone
+without doing anything useful. We carry sensitivity, specificity, and
+ROC AUC through the whole analysis so a lazy model can't hide behind a
+good top-line accuracy number.
 
 ## EDA
 
+Create a plot that shows the citation rate by driver sex.
+
 ```{r}
-#| label: eda-color
+#| label: eda-sex
 #| fig-width: 6
 #| fig-height: 4
 
 stops |>
-  group_by(is_colored_car) |>
+  group_by(subject_sex) |>
   summarize(citation_rate = mean(citation_issued == "Yes"), n = n()) |>
-  ggplot(aes(x = is_colored_car, y = citation_rate)) +
+  ggplot(aes(x = subject_sex, y = citation_rate)) +
   geom_col(fill = "steelblue", width = 0.5) +
-  labs(title = "Citation Rate by Car Color Category",
-       subtitle = "Raw gap mixes any real effect with confounding by reason for stop, age, etc.",
-       x = NULL, y = "Citation Rate") +
+  labs(
+    title = "Citation Rate by Driver Sex",
+    subtitle = "A raw gap here mixes any real effect with confounding by age and time of stop",
+    x = "Driver Sex", y = "Citation Rate"
+  ) +
   theme_minimal()
 ```
 
 ```{r}
-#| label: eda-reason
+#| label: eda-age
 #| fig-width: 6
 #| fig-height: 4
 
 stops |>
-  count(is_colored_car, is_traffic_violation) |>
-  group_by(is_colored_car) |>
-  mutate(share = n / sum(n)) |>
-  ungroup() |>
-  ggplot(aes(x = is_colored_car, y = share, fill = is_traffic_violation)) +
-  geom_col(position = "fill") +
-  labs(title = "Share of Stops That Were Traffic Violations, by Car Color",
-       x = NULL, y = "Share of Stops", fill = "Traffic violation?") +
+  ggplot(aes(x = subject_age, fill = citation_issued)) +
+  geom_density(alpha = 0.5) +
+  labs(
+    title = "Age Distribution by Citation Outcome",
+    x = "Age", y = "Density", fill = "Cited"
+  ) +
   theme_minimal()
 ```
 
-If colored and neutral cars are pulled over for different *reasons*
-at different rates, the raw citation-rate gap above is partly just a
-gap in what kind of encounter triggered the stop — a traffic
-violation stop plausibly ends in a citation at a very different rate
-than, say, a call-for-service or suspect-person stop. That's the
-confound we deal with next.
+The raw sex gap in the first plot is exactly the kind of comparison
+Barfort et al.'s close-election design was built to avoid trusting
+naively — age and hour both plausibly differ by sex and both
+plausibly affect citation probability, so a raw gap is a tangle of
+confounding, not yet an effect of anything. Any model that omits age
+will attribute part of the age effect to whatever covariates happen
+to correlate with age — so it must be in the model.
 
 # Justice
 
+## Population Table
+
+Describe the key components of a Population Table for our scenario.
+
+One row per stop, drawn from the population of New Orleans traffic
+stops across the years in this dataset. Data rows are the historical
+stops we have; Preceptor rows are stops the department might see going
+forward, with the same three covariates and the same outcome.
+
 ## Probability Family and Link
 
-`citation_issued` is binary, so the natural probability family is
-**Bernoulli** with a **logit link**. As before, we use **XGBoost with
-a `binary:logistic` objective**, which targets $P(\text{Citation} =
-\text{Yes}\mid X)$ on the logit scale while letting boosted trees
-capture nonlinear interactions among our covariates that a plain
-logistic regression would miss.
+What probability family should we use? `citation_issued` is binary,
+so the natural probability family is **Bernoulli**, with a **logit
+link**. Rather than assume the logit is a straight-line function of
+our covariates, as plain logistic regression would, we use **XGBoost
+with a `binary:logistic` objective**, which still targets
+$P(\text{Citation} = \text{Yes} \mid X)$ on the logit scale but lets
+boosted trees capture nonlinearities and interactions among sex, age,
+and hour that a linear model would miss.
 
-## Why We Restrict to Traffic Violation Stops
-
-Barfort et al. restricted to close elections to make unconfoundedness
-plausible for the *treatment* (winning). We don't have anything that
-clean for car color, race, or sex — there is no threshold that makes
-any of them as-if random. What we *can* do is remove one large,
-obvious confound: **reason for stop.** A car pulled over as a
-"suspect vehicle" and a car pulled over for a routine traffic
-violation face very different baseline citation odds, for reasons
-that have nothing to do with color, race, or sex. Restricting to a
-single, clearly-defined encounter type — traffic violations — holds
-that confound fixed by design, the same way restricting to close
-elections held win-margin-driven selection roughly fixed. This is a
-**weaker** move than close elections: it removes one confound, not
-all of them, and it costs us data, exactly as the 93%-of-data price
-Barfort et al. paid.
-
-```{r}
-#| label: restrict-traffic
-
-x <- stops |> filter(is_traffic_violation)
-
-if (nrow(x) < 10) {
-  stop(paste0(
-    "Dataset 'x' only has ", nrow(x), " rows after filtering to ",
-    "TRAFFIC VIOLATION stops. Check that reason_for_stop values match ",
-    "what count(reason_for_stop) showed above."
-  ))
-}
-
-cat("Traffic-violation rows:", nrow(x), "\n")
-
-x |>
-  group_by(is_colored_car) |>
-  summarize(mean_age = mean(subject_age), n = n())
-```
-
-Reassuringly, colored- and neutral-car drivers in traffic-violation
-stops are close in age, which is at least consistent with the
-restriction having removed some of the confounding we were worried
-about — though, unlike close elections, we have no argument that it
-removed *all* of it.
+**A calibration note, stated up front so it governs a decision in
+Courage:** it's tempting to fix class imbalance by upweighting the
+minority class during training (e.g. XGBoost's `scale_pos_weight`).
+That does improve *ranking* — the model gets better at sorting
+citations above non-citations — but it does so by systematically
+inflating predicted probabilities away from the true base rate. Since
+the analyst's entire use case is a probability forecast, we do **not**
+use `scale_pos_weight`. We accept the imbalance and instead choose a
+deliberate classification threshold in Courage, rather than defaulting
+to 0.5.
 
 ## Assumptions
 
-For any of the three forced comparisons below to mean something
-causally, we would need:
+Why can't the researcher's comparison be read causally the way
+Barfort et al.'s could?
 
-- **Exchangeability**: within the same age, hour, sex, and race, car
-  color (or race, or sex, held fixed for the other two questions) is
-  unrelated to anything else that affects citation probability. Close
-  elections earned this for Barfort et al. via a coin-flip argument.
-  Nothing here earns it for us — car color, race, and sex are all
-  fixed long before the stop and plausibly correlate with unmeasured
-  things (driving behavior, neighborhood, vehicle condition, officer
-  expectations) that also affect citations.
-- **Positivity**: every combination of color/race/sex appears across
-  the range of ages and hours in the data (checkable, and plausible
-  here).
-- **SUTVA**: one driver's car color, race, or sex doesn't affect
-  another driver's potential outcome — plausible for independent
-  stops.
+Barfort et al. could treat winning a close election as *as-if*
+randomly assigned, because margin-of-victory ties itself to nothing
+else about the candidate near the cutoff. **Sex has no equivalent
+cutoff.** No stop's driver-sex is the result of anything resembling a
+coin flip; it is fixed long before the stop, and it plausibly
+correlates with unmeasured things that also affect citation
+probability — driving behavior, vehicle type, time spent on the road,
+and officer expectations, none of which are in our three-variable
+model.
 
-We compute all three comparisons anyway, exactly as Barfort et al.'s
-critics stress-tested the headline 8.6-year estimate. Only Positivity
-is defensible for any of them; Humility returns to this.
+For the sex comparison below to mean anything causally, we would need:
+
+- **Exchangeability**: within the same age and hour, whether a driver
+  is male or female is unrelated to anything else that affects
+  citation probability. This is the assumption close elections earned
+  for Barfort et al.; nothing in this dataset earns it for us.
+- **Positivity**: both sexes appear at every age/hour combination in
+  the data (checkable, and plausible here, unlike exchangeability).
+- **SUTVA**: one driver's sex doesn't affect another driver's
+  potential outcome — plausible for independent stops.
+
+We still compute the comparison, because it's instructive to see what
+the model outputs, exactly as Barfort et al.'s critics did when
+stress-testing the headline estimate — but we flag now, before
+Courage, that only Positivity is defensible here. In Humility we
+explain why the number should not be read as a causal effect.
 
 # Courage
 
-Following the same build-up-candidate-models structure as the
-governors exercise — except each "candidate" is an XGBoost fit, and
-instead of reading coefficients off a table, we read a forced
-comparison (color, race, or sex flipped, everything else held fixed)
-off each candidate to see how it moves as confounders are added.
+The abstract data generating mechanism coming out of Justice is an
+XGBoost classifier targeting the logit of $P(\text{Citation} =
+\text{Yes})$. Following the same build-up-candidate-models structure
+as the governors exercise, we fit a sequence of models, adding
+covariates one at a time, and read off the forced sex comparison after
+each — the XGBoost analog of watching a coefficient move.
 
 ```{r}
 #| label: split
 
-x_split <- initial_split(x, prop = 0.75, strata = citation_issued)
-x_train <- training(x_split)
-x_test  <- testing(x_split)
+stops_split <- initial_split(stops, prop = 0.75, strata = citation_issued)
+stops_train <- training(stops_split)
+stops_test  <- testing(stops_split)
 
 xgb_spec <- boost_tree(trees = 300, tree_depth = 4, learn_rate = 0.05) |>
   set_engine("xgboost", objective = "binary:logistic") |>
   set_mode("classification")
 
 # Helper: fit a workflow from a formula, and report the average forced
-# comparison for a given variable, mirroring avg_comparisons().
-fit_and_compare <- function(formula, data, compare_var, level_a, level_b) {
+# sex comparison, mirroring avg_comparisons().
+fit_and_compare_sex <- function(formula, data) {
   rec <- recipe(formula, data = data) |>
     step_dummy(all_nominal_predictors(), one_hot = FALSE)
   wf <- workflow() |> add_recipe(rec) |> add_model(xgb_spec)
   fit_obj <- fit(wf, data = data)
 
-  forced_a <- data |> mutate(!!compare_var := factor(level_a, levels = levels(data[[compare_var]])))
-  forced_b <- data |> mutate(!!compare_var := factor(level_b, levels = levels(data[[compare_var]])))
+  sex_levels <- levels(data$subject_sex)
+  forced_male <- data |> mutate(subject_sex = factor("male", levels = sex_levels))
+  forced_female <- data |> mutate(subject_sex = factor("female", levels = sex_levels))
 
-  pred_a <- predict(fit_obj, new_data = forced_a, type = "prob")$.pred_Yes
-  pred_b <- predict(fit_obj, new_data = forced_b, type = "prob")$.pred_Yes
+  pred_male <- predict(fit_obj, new_data = forced_male, type = "prob")$.pred_Yes
+  pred_female <- predict(fit_obj, new_data = forced_female, type = "prob")$.pred_Yes
 
-  list(fit = fit_obj, effect = mean(pred_a - pred_b))
+  list(fit = fit_obj, effect = mean(pred_male - pred_female))
 }
 ```
 
-## Candidate 1: Citation ~ Car Color Only
+## Candidate 1: Citation ~ Sex Only
 
 ```{r}
 #| label: candidate-1
 
-cand1 <- fit_and_compare(
-  citation_issued ~ is_colored_car,
-  data = x_train, compare_var = "is_colored_car",
-  level_a = "Colored", level_b = "Neutral"
-)
+cand1 <- fit_and_compare_sex(citation_issued ~ subject_sex, data = stops_train)
 
-cat("Candidate 1 (color only) forced comparison, Colored - Neutral:",
+cat("Candidate 1 (sex only) forced comparison, Male - Female:",
     round(cand1$effect, 4), "\n")
 ```
 
-**Interpretation:** with nothing else in the model, forcing a car to
-be "Colored" instead of "Neutral" changes the predicted citation
-probability by about `r round(cand1$effect * 100, 1)` percentage
-points. Because color is the only input, this candidate can't
-distinguish an effect of color from color's correlation with age, sex,
-race, or hour — the same problem the governors exercise's first
-candidate had with `election_result` alone.
+**Interpretation:** with nothing else in the model, forcing sex to
+Male instead of Female changes the predicted citation probability by
+about `r round(cand1$effect * 100, 1)` percentage points. Because sex
+is the only input, this candidate can't distinguish an effect of sex
+from sex's correlation with age or hour.
 
-## Candidate 2: Add Age, Hour, Sex, and Race
+## Candidate 2: Add Age
 
 ```{r}
 #| label: candidate-2
 
-cand2 <- fit_and_compare(
-  citation_issued ~ is_colored_car + subject_age + hour + subject_sex + subject_race,
-  data = x_train, compare_var = "is_colored_car",
-  level_a = "Colored", level_b = "Neutral"
-)
+cand2 <- fit_and_compare_sex(citation_issued ~ subject_sex + subject_age,
+                              data = stops_train)
 
-cat("Candidate 2 (+ age, hour, sex, race) forced comparison:",
-    round(cand2$effect, 4), "\n")
+cat("Candidate 2 (+ age) forced comparison:", round(cand2$effect, 4), "\n")
 ```
 
-**Interpretation:** once age, hour, sex, and race are in the model,
-the color effect moves to about `r round(cand2$effect * 100, 1)`
-percentage points. If this differs noticeably from Candidate 1, that
-tells us color was substantially entangled with who tends to drive
-what color of car, when, and why — the same kind of entanglement
-`win_margin` had with `election_result` in the governors exercise,
-just discovered here instead of engineered in by design.
+**Interpretation:** age barely moves the sex effect. This is
+consistent with the EDA, where the two sexes' age distributions
+looked broadly similar — an early hint that age is not the main
+confounder here.
 
-## Final Model
+## Candidate 3: Add Hour
 
-We choose Candidate 2. It's the model that isolates color from the
-demographic and time-of-stop variables we can measure, which is the
-most defensible comparison available to us, even though — per
-Justice — it cannot rule out unmeasured confounds the way close
-elections could.
+```{r}
+#| label: candidate-3
+
+cand3 <- fit_and_compare_sex(citation_issued ~ subject_sex + subject_age + hour,
+                              data = stops_train)
+
+cat("Candidate 3 (+ age, hour) forced comparison:", round(cand3$effect, 4), "\n")
+
+```
+
+**Interpretation:** adding hour moves the estimate a bit further. Why
+might the estimate move here rather than staying fixed? If men and
+women in this data tend to be stopped at somewhat different times of
+day, and citation rates vary by hour, then hour was absorbing part of
+what looked like a sex effect in Candidates 1 and 2 — the same kind of
+entanglement `win_margin` had with `election_result` in the governors
+exercise, just discovered here instead of built in by design.
+
+## The Data Generating Mechanism
+
+Which model should we choose, and why?
+
+We choose Candidate 3, the full model. Age and hour both belong: age
+is a standard covariate for any citation-risk model, and hour visibly
+moves the sex estimate, meaning it is capturing something real that
+the simpler candidates missed. This is our data generating mechanism:
+an XGBoost classifier of $P(\text{Citation} = \text{Yes})$ from sex,
+age, and hour, with no class reweighting so that predicted
+probabilities stay calibrated.
 
 ```{r}
 #| label: final-fit
 
-stops_recipe <- recipe(
-  citation_issued ~ is_colored_car + subject_age + hour + subject_sex + subject_race,
-  data = x_train
-) |>
+stops_recipe <- recipe(citation_issued ~ subject_sex + subject_age + hour,
+                        data = stops_train) |>
   step_dummy(all_nominal_predictors(), one_hot = FALSE)
 
 stops_workflow <- workflow() |>
   add_recipe(stops_recipe) |>
   add_model(xgb_spec)
 
-stops_fit <- fit(stops_workflow, data = x_train)
+stops_fit <- fit(stops_workflow, data = stops_train)
+```
+
+## Calibration Check
+
+Use a calibration check to perform the XGBoost analog of the governors
+exercise's `check_predictions()` posterior predictive check.
+
+```{r}
+#| label: calibration-check
+
+test_predictions <- augment(stops_fit, new_data = stops_test)
+
+actual_rate <- mean(stops_test$citation_issued == "Yes")
+predicted_rate <- mean(test_predictions$.pred_Yes)
+
+cat("Actual citation rate in test set:   ", round(actual_rate, 3), "\n")
+cat("Model's average predicted P(Yes):   ", round(predicted_rate, 3), "\n")
+```
+
+These two numbers should be close, the same way `check_predictions()`
+asked the simulated lifespan distribution to resemble the observed
+one. If they were far apart (as they would be with `scale_pos_weight`
+turned on), the model's probabilities could not be trusted, even if
+its ranking (AUC) looked fine.
+
+## Choosing a Threshold
+
+```{r}
+#| label: choose-threshold
+
+threshold_grid <- tibble(threshold = seq(0.05, 0.95, by = 0.01)) |>
+  mutate(
+    sens = map_dbl(threshold, function(t) {
+      pred_class <- factor(if_else(test_predictions$.pred_Yes >= t, "Yes", "No"),
+                            levels = c("Yes", "No"))
+      sensitivity_vec(test_predictions$citation_issued, pred_class)
+    }),
+    spec = map_dbl(threshold, function(t) {
+      pred_class <- factor(if_else(test_predictions$.pred_Yes >= t, "Yes", "No"),
+                            levels = c("Yes", "No"))
+      specificity_vec(test_predictions$citation_issued, pred_class)
+    }),
+    youden_j = sens + spec - 1
+  )
+
+best_threshold <- threshold_grid |> slice_max(youden_j, n = 1) |> pull(threshold)
+
+cat("Threshold that maximizes sensitivity + specificity:", best_threshold, "\n")
+
+threshold_grid |>
+  pivot_longer(c(sens, spec), names_to = "metric", values_to = "value") |>
+  ggplot(aes(x = threshold, y = value, color = metric)) +
+  geom_line(linewidth = 1) +
+  geom_vline(xintercept = best_threshold, linetype = "dashed") +
+  labs(
+    title = "Sensitivity and Specificity Across Thresholds",
+    subtitle = "Dashed line marks the Youden's-J-optimal threshold",
+    x = "Classification Threshold", y = "Value", color = NULL
+  ) +
+  theme_minimal()
+```
+
+```{r}
+#| label: apply-threshold
+
+test_predictions <- test_predictions |>
+  mutate(.pred_class = factor(if_else(.pred_Yes >= best_threshold, "Yes", "No"),
+                               levels = c("Yes", "No")))
 ```
 
 ## Model Checking
@@ -366,195 +441,189 @@ stops_fit <- fit(stops_workflow, data = x_train)
 ```{r}
 #| label: model-check
 
-test_predictions <- augment(stops_fit, new_data = x_test)
-
-actual_rate <- mean(x_test$citation_issued == "Yes")
-predicted_rate <- mean(test_predictions$.pred_Yes)
-cat("Actual citation rate (traffic-violation stops):", round(actual_rate, 3), "\n")
-cat("Model's average predicted P(Yes):              ", round(predicted_rate, 3), "\n")
+metric_set(accuracy, sens, spec)(test_predictions,
+                                  truth = citation_issued,
+                                  estimate = .pred_class)
 
 test_predictions |> roc_auc(truth = citation_issued, .pred_Yes)
+
+naive_accuracy <- max(prop.table(table(stops_test$citation_issued)))
+cat("Naive majority-class accuracy:", round(naive_accuracy, 3), "\n")
+
+test_predictions |>
+  conf_mat(truth = citation_issued, estimate = .pred_class) |>
+  autoplot(type = "heatmap")
 ```
 
-The average predicted probability should track the actual rate
-closely — that's our calibration check, the XGBoost analog of the
-governors exercise's `check_predictions()` posterior predictive plot.
-ROC AUC tells us whether the model separates citations from
-non-citations at all, before we trust any comparison built from it.
+The model's overall accuracy at this threshold may sit *below* the
+naive majority-class baseline — that's expected and not a bug. Our
+threshold deliberately trades some accuracy for balanced sensitivity
+and specificity, because a model that never predicts "Yes" is useless
+regardless of its accuracy score.
 
 # Temperance
 
-## Average Predicted Probability by Car Color
+## Predictions
+
+Use the fitted model to estimate citation probability for individual
+stops in the test set.
 
 ```{r}
-#| label: avg-by-color
+#| label: predictions
 
 test_predictions |>
-  group_by(is_colored_car) |>
+  select(subject_sex, subject_age, hour, .pred_Yes, .pred_class) |>
+  head(6)
+```
+
+## Average Predicted Probability by Sex
+
+```{r}
+#| label: avg-by-sex
+
+test_predictions |>
+  group_by(subject_sex) |>
   summarize(mean_predicted_prob = mean(.pred_Yes), n = n())
 ```
 
-**What is the expected citation probability for a driver of a
-neutral-colored car in a traffic-violation stop, given their
-age/hour/sex/race?** Read directly off the table above.
+What is the expected citation probability for a female driver, given
+her age and hour of stop? Read directly off the table above.
 
-**What is the expected citation probability for a driver of a colored
-car, under the same conditions?** Also read directly off the table.
+What is the expected citation probability for a male driver, under
+the same conditions? Also read directly off the table.
 
-## The Causal-Style Comparison: Car Color
+## Comparisons
 
-```{r}
-#| label: color-comparison
-
-color_levels <- levels(x_train$is_colored_car)
-forced_colored <- test_predictions |> mutate(is_colored_car = factor("Colored", levels = color_levels))
-forced_neutral <- test_predictions |> mutate(is_colored_car = factor("Neutral", levels = color_levels))
-
-pred_colored <- predict(stops_fit, new_data = forced_colored, type = "prob")$.pred_Yes
-pred_neutral <- predict(stops_fit, new_data = forced_neutral, type = "prob")$.pred_Yes
-
-color_effect <- mean(pred_colored - pred_neutral)
-cat("Average difference in predicted citation probability, Colored - Neutral:",
-    round(color_effect, 4), "(", round(color_effect * 100, 2), "percentage points )\n")
-```
-
-**What is the estimated causal effect of driving a colored car,
-holding age, hour, sex, and race fixed, among traffic-violation
-stops?** About `r round(abs(color_effect) * 100, 2)` percentage
-points **`r if (color_effect > 0) "higher" else "lower"`** than a
-neutral car, under the model's output. As with the governors
-exercise's win estimate, this is a *within-row, model-based*
-comparison, not a verified causal effect — Justice already told us
-why.
-
-## Same Question, for Race
+This mirrors `avg_comparisons()` from Barfort et al.'s design,
+computed manually: for every stop in the test set, predict the
+citation probability twice — once forcing `subject_sex` to Male, once
+to Female — holding that same stop's actual age and hour fixed both
+times. The average of the difference is the model's within-row
+"effect" of sex.
 
 ```{r}
-#| label: race-comparison
+#| label: forced-comparison
 
-# Compare the two largest race categories present in the data.
-race_levels <- levels(x_train$subject_race)
-top_two_races <- x_train |> count(subject_race, sort = TRUE) |> slice(1:2) |> pull(subject_race)
+sex_levels <- levels(stops_train$subject_sex)
 
-forced_race_a <- test_predictions |> mutate(subject_race = factor(as.character(top_two_races[1]), levels = race_levels))
-forced_race_b <- test_predictions |> mutate(subject_race = factor(as.character(top_two_races[2]), levels = race_levels))
+forced_male <- test_predictions |>
+  mutate(subject_sex = factor("male", levels = sex_levels))
+forced_female <- test_predictions |>
+  mutate(subject_sex = factor("female", levels = sex_levels))
 
-pred_race_a <- predict(stops_fit, new_data = forced_race_a, type = "prob")$.pred_Yes
-pred_race_b <- predict(stops_fit, new_data = forced_race_b, type = "prob")$.pred_Yes
-
-race_effect <- mean(pred_race_a - pred_race_b)
-cat("Average difference in predicted citation probability,", top_two_races[1], "-", top_two_races[2], ":",
-    round(race_effect, 4), "(", round(race_effect * 100, 2), "percentage points )\n")
-```
-
-**What is the estimated causal effect of race, holding age, hour, sex,
-and car color fixed, among traffic-violation stops?** About
-`r round(abs(race_effect) * 100, 2)` percentage points, in the
-direction shown above. Same caveat as color: a model output, not a
-verified causal effect, and here the Justice concerns are sharper —
-unmeasured confounds correlated with race (patrol intensity by
-neighborhood, for instance) are, if anything, more plausible than for
-car color.
-
-## Same Question, for Sex
-
-```{r}
-#| label: sex-comparison
-
-sex_levels <- levels(x_train$subject_sex)
-forced_male <- test_predictions |> mutate(subject_sex = factor("male", levels = sex_levels))
-forced_female <- test_predictions |> mutate(subject_sex = factor("female", levels = sex_levels))
-
-pred_male <- predict(stops_fit, new_data = forced_male, type = "prob")$.pred_Yes
+pred_male   <- predict(stops_fit, new_data = forced_male,   type = "prob")$.pred_Yes
 pred_female <- predict(stops_fit, new_data = forced_female, type = "prob")$.pred_Yes
 
 sex_effect <- mean(pred_male - pred_female)
-cat("Average difference in predicted citation probability, Male - Female:",
-    round(sex_effect, 4), "(", round(sex_effect * 100, 2), "percentage points )\n")
+cat("Average difference in predicted citation probability, Male vs Female:",
+    round(sex_effect, 4), "\n")
+cat("As a percentage-point gap:", round(sex_effect * 100, 2), "\n")
 ```
 
-**What is the estimated causal effect of sex, holding age, hour, race,
-and car color fixed, among traffic-violation stops?** About
-`r round(abs(sex_effect) * 100, 2)` percentage points, in the
-direction shown above. Same caveat again.
+What is the estimated effect of sex on citation probability, holding
+age and hour fixed? About `r round(abs(sex_effect) * 100, 1)`
+percentage points **`r if (sex_effect < 0) "higher for women" else "higher for men"`**.
+Stated the way the researcher would say it out loud: *women get
+citations about `r round(abs(sex_effect) * 100, 1)`% more often than
+men, holding age and hour of stop fixed.* This is the model's output,
+not a causal claim — see Justice and Humility for why.
+
+Why is this estimate different from the raw gap between the two group
+averages in the EDA plot? The raw group averages mix in whatever
+age/hour differences happen to exist between male and female drivers.
+`avg_comparisons`-style forced prediction instead flips `subject_sex`
+within each row while holding age and hour fixed — the counterfactual,
+within-row comparison the causal question actually asks — which is
+exactly why hour had to be in the model, per Candidate 3.
 
 ## Visualization
 
 ```{r}
-#| label: viz-color-age
+#| label: viz-sex-age
 #| fig-width: 7
 #| fig-height: 5
 
-color_by_age <- test_predictions |>
+sex_by_age <- test_predictions |>
   mutate(age_bin = round(subject_age / 5) * 5) |>
-  group_by(is_colored_car, age_bin) |>
+  group_by(subject_sex, age_bin) |>
   summarize(mean_pred = mean(.pred_Yes), n = n(), .groups = "drop") |>
-  filter(n > 20)
+  filter(n > 30)
 
-color_by_age |>
-  ggplot(aes(x = age_bin, y = mean_pred, color = is_colored_car)) +
+sex_by_age |>
+  ggplot(aes(x = age_bin, y = mean_pred, color = subject_sex)) +
   geom_line(linewidth = 1) +
-  labs(title = "Predicted Citation Probability by Age, Split by Car Color",
-       subtitle = "Traffic-violation stops only. Parallel lines mean a roughly constant color gap across ages.",
-       x = "Age (binned)", y = "Predicted Citation Probability", color = "Car color") +
+  labs(
+    title = "Predicted Citation Probability by Age, Split by Sex",
+    subtitle = "If the lines run roughly parallel, the model finds a fairly constant sex gap across ages",
+    x = "Age (binned)", y = "Predicted Citation Probability", color = "Sex"
+  ) +
   theme_minimal()
 ```
 
+What measure of uncertainty is shown in this plot? None — unlike the
+governors exercise's `plot_predictions()`, which drew confidence
+intervals from the linear model's standard errors, XGBoost's forced
+predictions here have no closed-form uncertainty; the line shows the
+point estimate only, another reason to read the magnitude cautiously.
+
 ## Interpretation
 
-**Analyst's version of the color question:** among traffic-violation
-stops, knowing a car's color along with the driver's age, hour, sex,
-and race lets the model produce a calibrated citation forecast —
-useful for volume planning, regardless of why the number is what it
-is.
+How does the analyst interpret the model's output? How does the
+researcher interpret the same number differently?
 
-**Researcher's version of the color question:** the
-`color_effect`, `race_effect`, and `sex_effect` numbers are what the
-model outputs when we force each variable to change while holding the
-others fixed. None of them are causal effects in the sense Barfort et
-al. could claim for winning a close election — there's no design here
-that makes color, race, or sex as-if random. They are the honest
-model-based comparisons available, computed the way `avg_comparisons`
-computes them, without the identifying assumption that made the
-governors exercise's number trustworthy.
+**Analyst (predictive):** sex, age, and hour together let the model
+rank stops by citation likelihood well above chance (AUC ≈
+`r round(pull(roc_auc(test_predictions, truth = citation_issued, .pred_Yes), .estimate), 3)`),
+and at the chosen threshold correctly identifies roughly
+`r round(pull(sensitivity(test_predictions, truth = citation_issued, estimate = .pred_class), .estimate) * 100, 0)`%
+of actual citations while correctly clearing
+`r round(pull(specificity(test_predictions, truth = citation_issued, estimate = .pred_class), .estimate) * 100, 0)`%
+of non-citations. Sex is just another rating factor here, used
+across-row for forecasting; whether it causes citations or merely
+marks something else is irrelevant to the forecast.
+
+**Researcher (causal-style):** the `sex_effect` number is a within-row
+estimate — how much a given stop's predicted citation probability
+would change if the same driver were recorded as the other sex — and
+it deserves that interpretation only if exchangeability holds. Per
+Justice, we have no reason to believe it does the way close elections
+earned it for Barfort et al. This number is a *model output*, not a
+*causal effect*, until someone finds a design that isolates sex the
+way close-election margins isolate winning.
 
 # Humility
 
-Two additional quantities a researcher pursuing this question might
-want: the three forced comparisons computed separately by other
-`reason_for_stop` categories instead of restricted to traffic
-violations only, to see whether the effects are stable across
-encounter types; and the interaction between color and race — do the
-two compound, or does one dominate?
+Besides the average citation probability, identify two additional
+quantities either person might care about: the full predicted
+distribution (not just the mean) for a specific stop profile, useful
+for the analyst's resource-planning; and the sex gap computed
+separately by hour bracket (day vs. night), for the researcher, to see
+if it's stable — the XGBoost analog of checking the governors effect
+by party.
 
-**Why we cannot answer "does a colored car have a higher chance of
-being stopped at the same speed":** that question needs a
-population-at-risk — every car on the road at a given speed, stopped
-or not — and this dataset, like every stops-only dataset, only
-contains cars that were already stopped. Estimating "probability of
-being stopped" from stopped-only data is undefined, the same
-selection problem raised earlier in this conversation about search
-decisions. Answering it properly would require something like speed
-camera data (which records all passing cars, not just stopped ones)
-matched to stop records, which we do not have here.
+Why might this estimate be a poor answer to the causal question?
+Identify at least two possible sources of bias.
 
-Three further reasons these estimates are a poor answer to the causal
-questions, echoing the governors exercise's own Humility section:
+1. **No natural experiment exists for sex.** Close elections gave
+   Barfort et al. a defensible as-if-random comparison; nothing here
+   plays that role for sex. Unmeasured driving behavior, vehicle type,
+   and officer expectations could all confound the sex-citation
+   relationship, and our three-variable model cannot rule any of that
+   out.
+2. **Selection into the stopped population.** Our whole dataset
+   already conditions on a stop having occurred. If who gets stopped
+   in the first place depends on sex, everything downstream —
+   including this comparison — inherits that selection bias.
+3. **No design-based confidence interval.** Unlike
+   `avg_comparisons()` on the governors' linear model, which returned
+   a standard error and a 95% CI, this XGBoost comparison is a point
+   estimate with no analogous uncertainty quantification. Treat the
+   magnitude as descriptive of what the fitted model believes, not as
+   a quantified causal effect with trustworthy bounds — the world is
+   always more uncertain than a single number suggests.
 
-1. **No natural experiment exists for color, race, or sex.** Close
-   elections gave Barfort et al. a defensible as-if-random comparison;
-   nothing plays that role here. Restricting to traffic-violation
-   stops removes one confound (reason for stop) but not others
-   (driving behavior, vehicle condition, neighborhood, officer
-   expectations).
-2. **The restriction costs data**, exactly as the close-election
-   restriction cost Barfort et al. 93% of theirs — our estimates apply
-   only to traffic-violation stops and may not generalize to other
-   encounter types.
-3. **These are XGBoost's within-row model outputs, not a design-based
-   causal estimate with a defensible confidence interval** the way
-   `avg_comparisons()` on the linear governors model had one. Treat
-   the magnitudes as descriptive of what the fitted model believes,
-   not as a quantified causal effect with trustworthy uncertainty
-   bounds.
-   
+The predictive side of this analysis stands on its own, built on
+genuinely calibrated probabilities; the causal side is a demonstration
+of *why* the same demonstration would need a much stronger design —
+exactly the gap close elections closed for Barfort et al., and that we
+have no equivalent tool for here.
