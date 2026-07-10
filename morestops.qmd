@@ -32,14 +32,14 @@ treatment is as good as randomly assigned.
 There are two scenarios, both answered from **the same fitted model**:
 
 - **A department analyst asks (predictive):** given a stop's basic
-  characteristics — the driver's sex, age, race, and the hour of the
-  stop — what is the probability this stop results in a citation?
-  Useful for forecasting citation volume regardless of *why* the
-  probability is what it is.
+  characteristics — the driver's sex, age, and the hour of the stop —
+  what is the probability this stop results in a citation? Useful for
+  forecasting citation volume regardless of *why* the probability is
+  what it is.
 - **A researcher asks (causal, tentatively):** what is the average
   causal effect of a driver's sex — pretending, as an idealization,
   that sex could be assigned rather than observed — on the probability
-  of receiving a citation, holding age, race, and hour fixed?
+  of receiving a citation, holding age and hour fixed?
 
 Note that we use the same data, and the same fitted model, to help
 both people — exactly as Barfort et al.'s single lifespan model served
@@ -65,10 +65,9 @@ What are the units, outcome, and covariates for our two questions?
   observed outcome per row for the analyst; two *potential* outcomes
   per row for the researcher (citation if male, citation if female).
 - **Covariates:**
-  `subject_age`, `subject_race`, `hour` (of the stop). For the
-  analyst, `subject_sex` is just another covariate, exactly like
-  `election_result` was just a covariate for the life insurer in
-  Barfort et al.'s setup.
+  `subject_age`, `hour` (of the stop). For the analyst, `subject_sex`
+  is just another covariate, exactly like `election_result` was just
+  a covariate for the life insurer in Barfort et al.'s setup.
 - **Treatment (researcher's question only):**
   `subject_sex`, taking values Male/Female. This is the variable whose
   causal effect the researcher's question is about.
@@ -108,7 +107,7 @@ glimpse(stops_raw)
 #| label: clean-data
 
 stops <- stops_raw |>
-  filter(!is.na(citation_issued), !is.na(subject_sex), !is.na(subject_race),
+  filter(!is.na(citation_issued), !is.na(subject_sex),
          !is.na(subject_age), !is.na(time)) |>
   mutate(
     hour = as.integer(hour(hms::as_hms(time))),
@@ -117,10 +116,9 @@ stops <- stops_raw |>
     # consistent with each other later on.
     citation_issued = factor(citation_issued, levels = c(TRUE, FALSE),
                               labels = c("Yes", "No")),
-    subject_sex = factor(subject_sex),
-    subject_race = fct_lump_n(factor(subject_race), n = 4)
+    subject_sex = factor(subject_sex)
   ) |>
-  select(subject_sex, subject_race, subject_age, hour, citation_issued) |>
+  select(subject_sex, subject_age, hour, citation_issued) |>
   drop_na()
 
 cat("Rows:", nrow(stops), "\n")
@@ -158,7 +156,7 @@ stops |>
   geom_col(fill = "steelblue", width = 0.5) +
   labs(
     title = "Citation Rate by Driver Sex",
-    subtitle = "A raw gap here mixes any real effect with confounding by age, race, and time of stop",
+    subtitle = "A raw gap here mixes any real effect with confounding by age and time of stop",
     x = "Driver Sex", y = "Citation Rate"
   ) +
   theme_minimal()
@@ -179,33 +177,13 @@ stops |>
   theme_minimal()
 ```
 
-```{r}
-#| label: eda-race
-#| fig-width: 6
-#| fig-height: 4
-
-stops |>
-  group_by(subject_race, subject_sex) |>
-  summarize(citation_rate = mean(citation_issued == "Yes"), n = n(), .groups = "drop") |>
-  filter(n > 30) |>
-  ggplot(aes(x = subject_race, y = citation_rate, fill = subject_sex)) +
-  geom_col(position = "dodge") +
-  labs(
-    title = "Citation Rate by Race and Sex",
-    subtitle = "If the sex gap varies by race, race may be entangled with the sex comparison",
-    x = "Driver Race", y = "Citation Rate", fill = "Sex"
-  ) +
-  theme_minimal()
-```
-
 The raw sex gap in the first plot is exactly the kind of comparison
 Barfort et al.'s close-election design was built to avoid trusting
-naively — age, race, and hour all plausibly differ by sex and all
+naively — age and hour both plausibly differ by sex and both
 plausibly affect citation probability, so a raw gap is a tangle of
-confounding, not yet an effect of anything. The race-by-sex plot is
-the reason we test race as a covariate in Courage: if the sex gap
-looks different within each race group, race is doing real work that
-a sex-only model would misattribute.
+confounding, not yet an effect of anything. Any model that omits age
+will attribute part of the age effect to whatever covariates happen
+to correlate with age — so it must be in the model.
 
 # Justice
 
@@ -216,7 +194,7 @@ Describe the key components of a Population Table for our scenario.
 One row per stop, drawn from the population of New Orleans traffic
 stops across the years in this dataset. Data rows are the historical
 stops we have; Preceptor rows are stops the department might see going
-forward, with the same four covariates and the same outcome.
+forward, with the same three covariates and the same outcome.
 
 ## Probability Family and Link
 
@@ -227,7 +205,7 @@ our covariates, as plain logistic regression would, we use **XGBoost
 with a `binary:logistic` objective**, which still targets
 $P(\text{Citation} = \text{Yes} \mid X)$ on the logit scale but lets
 boosted trees capture nonlinearities and interactions among sex, age,
-race, and hour that a linear model would miss.
+and hour that a linear model would miss.
 
 **A calibration note, stated up front so it governs a decision in
 Courage:** it's tempting to fix class imbalance by upweighting the
@@ -252,16 +230,17 @@ cutoff.** No stop's driver-sex is the result of anything resembling a
 coin flip; it is fixed long before the stop, and it plausibly
 correlates with unmeasured things that also affect citation
 probability — driving behavior, vehicle type, time spent on the road,
-and officer expectations, none of which are in our model.
+and officer expectations, none of which are in our three-variable
+model.
 
 For the sex comparison below to mean anything causally, we would need:
 
-- **Exchangeability**: within the same age, race, and hour, whether a
-  driver is male or female is unrelated to anything else that affects
+- **Exchangeability**: within the same age and hour, whether a driver
+  is male or female is unrelated to anything else that affects
   citation probability. This is the assumption close elections earned
   for Barfort et al.; nothing in this dataset earns it for us.
-- **Positivity**: both sexes appear at every age/race/hour combination
-  in the data (checkable, and plausible here, unlike exchangeability).
+- **Positivity**: both sexes appear at every age/hour combination in
+  the data (checkable, and plausible here, unlike exchangeability).
 - **SUTVA**: one driver's sex doesn't affect another driver's
   potential outcome — plausible for independent stops.
 
@@ -325,7 +304,7 @@ cat("Candidate 1 (sex only) forced comparison, Male - Female:",
 Male instead of Female changes the predicted citation probability by
 about `r round(cand1$effect * 100, 1)` percentage points. Because sex
 is the only input, this candidate can't distinguish an effect of sex
-from sex's correlation with age, race, or hour.
+from sex's correlation with age or hour.
 
 ## Candidate 2: Add Age
 
@@ -352,58 +331,33 @@ cand3 <- fit_and_compare_sex(citation_issued ~ subject_sex + subject_age + hour,
                               data = stops_train)
 
 cat("Candidate 3 (+ age, hour) forced comparison:", round(cand3$effect, 4), "\n")
+
 ```
 
-**Interpretation:** adding hour moves the estimate a bit further. If
-men and women in this data tend to be stopped at somewhat different
-times of day, and citation rates vary by hour, then hour was absorbing
-part of what looked like a sex effect in Candidates 1 and 2 — the same
-kind of entanglement `win_margin` had with `election_result` in the
-governors exercise, just discovered here instead of built in by
-design.
-
-## Candidate 4: Add Race
-
-```{r}
-#| label: candidate-4
-
-cand4 <- fit_and_compare_sex(citation_issued ~ subject_sex + subject_age + hour + subject_race,
-                              data = stops_train)
-
-cat("Candidate 4 (+ age, hour, race) forced comparison:", round(cand4$effect, 4), "\n")
-```
-
-**Interpretation:** does adding race move the sex estimate? Compare
-`cand4$effect` to `cand3$effect`. If it moves noticeably, that tells
-us race and sex are entangled in this data — for instance, if the
-race composition of stops differs by sex, and citation rates differ
-by race, then Candidate 3 was folding part of a race effect into what
-it labeled a sex effect. If it barely moves, that's evidence the sex
-estimate was already fairly well isolated from race, the same
-reassurance the governors exercise got when age barely moved the win
-estimate between its second and third candidates. Race is also worth
-including on its own terms: it is exactly the kind of covariate
-Justice flags as a plausible confounder of the sex-citation
-relationship, so leaving it out would understate our own stated
-concerns.
+**Interpretation:** adding hour moves the estimate a bit further. Why
+might the estimate move here rather than staying fixed? If men and
+women in this data tend to be stopped at somewhat different times of
+day, and citation rates vary by hour, then hour was absorbing part of
+what looked like a sex effect in Candidates 1 and 2 — the same kind of
+entanglement `win_margin` had with `election_result` in the governors
+exercise, just discovered here instead of built in by design.
 
 ## The Data Generating Mechanism
 
 Which model should we choose, and why?
 
-We choose Candidate 4, the full model: sex, age, hour, and race. Age
-and hour both earned their place in Candidates 2 and 3 by measurably
-affecting the estimate or the outcome; race earns its place here both
-because it is one of the confounders Justice explicitly named, and
-because we can check directly whether it moves the sex estimate. This
-is our data generating mechanism: an XGBoost classifier of
-$P(\text{Citation} = \text{Yes})$ from sex, age, hour, and race, with
-no class reweighting so that predicted probabilities stay calibrated.
+We choose Candidate 3, the full model. Age and hour both belong: age
+is a standard covariate for any citation-risk model, and hour visibly
+moves the sex estimate, meaning it is capturing something real that
+the simpler candidates missed. This is our data generating mechanism:
+an XGBoost classifier of $P(\text{Citation} = \text{Yes})$ from sex,
+age, and hour, with no class reweighting so that predicted
+probabilities stay calibrated.
 
 ```{r}
 #| label: final-fit
 
-stops_recipe <- recipe(citation_issued ~ subject_sex + subject_age + hour + subject_race,
+stops_recipe <- recipe(citation_issued ~ subject_sex + subject_age + hour,
                         data = stops_train) |>
   step_dummy(all_nominal_predictors(), one_hot = FALSE)
 
@@ -518,7 +472,7 @@ stops in the test set.
 #| label: predictions
 
 test_predictions |>
-  select(subject_sex, subject_age, subject_race, hour, .pred_Yes, .pred_class) |>
+  select(subject_sex, subject_age, hour, .pred_Yes, .pred_class) |>
   head(6)
 ```
 
@@ -533,34 +487,18 @@ test_predictions |>
 ```
 
 What is the expected citation probability for a female driver, given
-her age, race, and hour of stop? Read directly off the table above.
+her age and hour of stop? Read directly off the table above.
 
 What is the expected citation probability for a male driver, under
 the same conditions? Also read directly off the table.
-
-## Average Predicted Probability by Sex and Race
-
-```{r}
-#| label: avg-by-sex-race
-
-test_predictions |>
-  group_by(subject_race, subject_sex) |>
-  summarize(mean_predicted_prob = mean(.pred_Yes), n = n(), .groups = "drop") |>
-  filter(n > 30)
-```
-
-Does the sex gap look roughly the same across race groups, or does it
-vary? This table is the individual-cell version of the forced
-comparison below — worth checking before trusting one averaged number
-for the whole population.
 
 ## Comparisons
 
 This mirrors `avg_comparisons()` from Barfort et al.'s design,
 computed manually: for every stop in the test set, predict the
 citation probability twice — once forcing `subject_sex` to Male, once
-to Female — holding that same stop's actual age, race, and hour fixed
-both times. The average of the difference is the model's within-row
+to Female — holding that same stop's actual age and hour fixed both
+times. The average of the difference is the model's within-row
 "effect" of sex.
 
 ```{r}
@@ -583,21 +521,20 @@ cat("As a percentage-point gap:", round(sex_effect * 100, 2), "\n")
 ```
 
 What is the estimated effect of sex on citation probability, holding
-age, race, and hour fixed? About `r round(abs(sex_effect) * 100, 1)`
+age and hour fixed? About `r round(abs(sex_effect) * 100, 1)`
 percentage points **`r if (sex_effect < 0) "higher for women" else "higher for men"`**.
 Stated the way the researcher would say it out loud: *women get
 citations about `r round(abs(sex_effect) * 100, 1)`% more often than
-men, holding age, race, and hour of stop fixed.* This is the model's
-output, not a causal claim — see Justice and Humility for why.
+men, holding age and hour of stop fixed.* This is the model's output,
+not a causal claim — see Justice and Humility for why.
 
 Why is this estimate different from the raw gap between the two group
 averages in the EDA plot? The raw group averages mix in whatever
-age/race/hour differences happen to exist between male and female
-drivers. `avg_comparisons`-style forced prediction instead flips
-`subject_sex` within each row while holding age, race, and hour fixed
-— the counterfactual, within-row comparison the causal question
-actually asks — which is exactly why hour and race had to be checked
-in Candidates 3 and 4.
+age/hour differences happen to exist between male and female drivers.
+`avg_comparisons`-style forced prediction instead flips `subject_sex`
+within each row while holding age and hour fixed — the counterfactual,
+within-row comparison the causal question actually asks — which is
+exactly why hour had to be in the model, per Candidate 3.
 
 ## Visualization
 
@@ -634,8 +571,8 @@ point estimate only, another reason to read the magnitude cautiously.
 How does the analyst interpret the model's output? How does the
 researcher interpret the same number differently?
 
-**Analyst (predictive):** sex, age, hour, and race together let the
-model rank stops by citation likelihood well above chance (AUC ≈
+**Analyst (predictive):** sex, age, and hour together let the model
+rank stops by citation likelihood well above chance (AUC ≈
 `r round(pull(roc_auc(test_predictions, truth = citation_issued, .pred_Yes), .estimate), 3)`),
 and at the chosen threshold correctly identifies roughly
 `r round(pull(sensitivity(test_predictions, truth = citation_issued, estimate = .pred_class), .estimate) * 100, 0)`%
@@ -647,13 +584,12 @@ marks something else is irrelevant to the forecast.
 
 **Researcher (causal-style):** the `sex_effect` number is a within-row
 estimate — how much a given stop's predicted citation probability
-would change if the same driver were recorded as the other sex,
-holding age, race, and hour fixed — and it deserves that
-interpretation only if exchangeability holds. Per Justice, we have no
-reason to believe it does the way close elections earned it for
-Barfort et al. This number is a *model output*, not a *causal effect*,
-until someone finds a design that isolates sex the way close-election
-margins isolate winning.
+would change if the same driver were recorded as the other sex — and
+it deserves that interpretation only if exchangeability holds. Per
+Justice, we have no reason to believe it does the way close elections
+earned it for Barfort et al. This number is a *model output*, not a
+*causal effect*, until someone finds a design that isolates sex the
+way close-election margins isolate winning.
 
 # Humility
 
@@ -661,9 +597,9 @@ Besides the average citation probability, identify two additional
 quantities either person might care about: the full predicted
 distribution (not just the mean) for a specific stop profile, useful
 for the analyst's resource-planning; and the sex gap computed
-separately by hour bracket (day vs. night) or by race group, for the
-researcher, to see if it's stable — the XGBoost analog of checking the
-governors effect by party.
+separately by hour bracket (day vs. night), for the researcher, to see
+if it's stable — the XGBoost analog of checking the governors effect
+by party.
 
 Why might this estimate be a poor answer to the causal question?
 Identify at least two possible sources of bias.
@@ -672,7 +608,7 @@ Identify at least two possible sources of bias.
    Barfort et al. a defensible as-if-random comparison; nothing here
    plays that role for sex. Unmeasured driving behavior, vehicle type,
    and officer expectations could all confound the sex-citation
-   relationship, and our four-variable model cannot rule any of that
+   relationship, and our three-variable model cannot rule any of that
    out.
 2. **Selection into the stopped population.** Our whole dataset
    already conditions on a stop having occurred. If who gets stopped
@@ -685,13 +621,6 @@ Identify at least two possible sources of bias.
    magnitude as descriptive of what the fitted model believes, not as
    a quantified causal effect with trustworthy bounds — the world is
    always more uncertain than a single number suggests.
-4. **Adding race changes what we condition on, but not what we can
-   claim.** Even though Candidate 4 checks whether race was
-   confounding the sex estimate, race itself is just as plausibly
-   entangled with unmeasured factors (patrol patterns by
-   neighborhood, for instance) as sex is — controlling for it doesn't
-   promote the sex estimate to causal, it just removes one more
-   candidate confounder from a list we can't guarantee is complete.
 
 The predictive side of this analysis stands on its own, built on
 genuinely calibrated probabilities; the causal side is a demonstration
