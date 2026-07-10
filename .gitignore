@@ -1,0 +1,32 @@
+# --- Data Files ---
+# Ignore the large traffic stop datasets downloaded/created in your script
+no_stops.rds
+no_stops.parquet
+*.csv
+*.rds
+*.parquet
+
+# --- R/RStudio Artifacts ---
+.Rhistory
+.RData
+.Ruserdata
+.Rproj.user/
+*.Rproj
+
+# --- Quarto / R Markdown Outputs ---
+# Ignore rendered outputs since they can be re-generated from the source
+*.html
+*.pdf
+*_files/
+*_cache/
+.docx
+.pptx
+
+# --- Quarto Execution Cache ---
+# If you use Quarto's freeze feature to skip re-running code
+._freeze/
+.quarto/
+
+# --- Operating System Files ---
+.DS_Store
+Thumbs.db
