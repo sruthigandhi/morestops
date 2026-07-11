@@ -779,3 +779,152 @@ side, now broken out by district as well as pooled, is a demonstration
 of *why* the same demonstration would need a much stronger design —
 exactly the gap close elections closed for Barfort et al., and that we
 have no equivalent tool for here.
+
+
+## Candidate 5: Sex × District Interaction
+
+# XGBoost can already learn interactions implicitly, by splitting on
+# district and then on sex within the same tree branch -- Candidate 4's
+# varying per-district sex effects (Temperance) are evidence this was
+# already happening to some degree. This candidate makes the
+# interaction explicit: sex:district dummy products are added as their
+# own input columns, following the same step_dummy() + step_interact()
+# pattern used for interactions in Tidy Modeling with R.
+```{r}
+fit_and_compare_sex_interaction <- function(data) {
+  rec <- recipe(citation_issued ~ subject_sex + subject_age + hour + district,
+                data = data) |>
+    step_dummy(all_nominal_predictors(), one_hot = FALSE) |>
+    step_interact(terms = ~ starts_with("subject_sex_"):starts_with("district_"))
+
+  wf <- workflow() |> add_recipe(rec) |> add_model(xgb_spec)
+  fit_obj <- fit(wf, data = data)
+
+  sex_levels <- levels(data$subject_sex)
+  forced_male   <- data |> mutate(subject_sex = factor("male", levels = sex_levels))
+  forced_female <- data |> mutate(subject_sex = factor("female", levels = sex_levels))
+
+  pred_male   <- predict(fit_obj, new_data = forced_male,   type = "prob")$.pred_Yes
+  pred_female <- predict(fit_obj, new_data = forced_female, type = "prob")$.pred_Yes
+
+  list(fit = fit_obj, effect = mean(pred_male - pred_female))
+}
+
+cand5 <- fit_and_compare_sex_interaction(stops_train)
+
+cat("Candidate 4 (additive) pooled forced comparison:   ", round(cand4$effect, 4), "\n")
+cat("Candidate 5 (sex x district) pooled forced comparison:", round(cand5$effect, 4), "\n")
+```
+
+**Interpretation:** the pooled number alone won't tell us much — of course
+it should land near Candidate 4's. The real test is whether the
+*per-district* breakdown sharpens once the interaction is explicit,
+which is what the pattern you noticed is actually about.
+
+## Does the Explicit Interaction Change the District-Level Pattern?
+
+Rerun the same per-district forced comparison, this time using
+`cand5$fit` instead of the additive `stops_fit`, and put the two
+side by side.
+
+```{r}
+#| label: sex-by-district-interaction
+#| fig-width: 7
+#| fig-height: 4
+
+sex_by_district_interaction <- map_dfr(district_levels, function(d) {
+  district_rows <- test_predictions |> filter(district == d)
+  if (nrow(district_rows) < 20) return(NULL)
+
+  forced_m <- district_rows |> mutate(subject_sex = factor("male", levels = sex_levels))
+  forced_f <- district_rows |> mutate(subject_sex = factor("female", levels = sex_levels))
+
+  p_m <- predict(cand5$fit, new_data = forced_m, type = "prob")$.pred_Yes
+  p_f <- predict(cand5$fit, new_data = forced_f, type = "prob")$.pred_Yes
+
+  tibble(district = d, n = nrow(district_rows),
+         interaction_sex_effect = mean(p_m - p_f))
+})
+
+sex_by_district |>
+  left_join(sex_by_district_interaction, by = c("district", "n")) |>
+  pivot_longer(c(district_sex_effect, interaction_sex_effect),
+               names_to = "model", values_to = "effect") |>
+  mutate(model = if_else(model == "district_sex_effect",
+                          "Candidate 4 (additive)", "Candidate 5 (explicit interaction)")) |>
+  ggplot(aes(x = fct_reorder(district, effect), y = effect, fill = model)) +
+  geom_col(position = "dodge") +
+  geom_hline(yintercept = sex_effect, linetype = "dashed", color = "black") +
+  coord_flip() +
+  labs(
+    title = "Forced Sex Effect by District: Additive vs. Explicit Interaction",
+    subtitle = "If the bars barely differ, XGBoost's trees already captured this pattern on their own",
+    x = NULL, y = "Male - Female (predicted probability difference)", fill = NULL
+  ) +
+  theme_minimal()
+```
+
+
+**How to read the result once it renders:**
+- **Bars nearly identical** → the trees in Candidate 4 were already splitting on district-then-sex, so the explicit interaction added nothing new. That's a genuinely useful negative result — it tells you XGBoost's flexibility already absorbed the pattern, and you can say so plainly rather than assuming you needed the interaction.
+- **Candidate 5's bars spread out further** (District 7/5's gap gets bigger, District 8's gets smaller) → the depth-4 trees in Candidate 4 weren't finding the full interaction on their own, and Candidate 5 is a real improvement — worth promoting to your final model, with a note in "The Data Generating Mechanism" explaining why.
+
+Either outcome is a legitimate finding to report — you don't need Candidate 5 to "win" for this to be worth including. I'd also check `roc_auc` and the calibration numbers for `cand5$fit` before deciding whether to make it the final model, the same way you already used ROC AUC and calibration to judge Candidate 4.
+
+```{r}
+## Evaluating Candidate 5 (Sex x District Interaction)
+
+cand5_test_predictions <- augment(cand5$fit, new_data = stops_test)
+
+# ROC AUC
+cand5_test_predictions |> roc_auc(truth = citation_issued, .pred_Yes)
+
+# Calibration check, same logic as the additive model's Calibration Check
+cand5_actual_rate <- mean(stops_test$citation_issued == "Yes")
+cand5_predicted_rate <- mean(cand5_test_predictions$.pred_Yes)
+
+cat("Actual citation rate in test set:      ", round(cand5_actual_rate, 3), "\n")
+cat("Candidate 5 average predicted P(Yes):  ", round(cand5_predicted_rate, 3), "\n")
+
+# Accuracy, sensitivity, specificity require a hard threshold. Reuse the
+# same threshold-selection approach (Youden's J) rather than reusing
+# best_threshold from Candidate 4 -- a different model can have a
+# different optimal cutoff.
+cand5_threshold_grid <- tibble(threshold = seq(0.05, 0.95, by = 0.01)) |>
+  mutate(
+    sens = map_dbl(threshold, function(t) {
+      pred_class <- factor(if_else(cand5_test_predictions$.pred_Yes >= t, "Yes", "No"),
+                            levels = c("Yes", "No"))
+      sensitivity_vec(cand5_test_predictions$citation_issued, pred_class)
+    }),
+    spec = map_dbl(threshold, function(t) {
+      pred_class <- factor(if_else(cand5_test_predictions$.pred_Yes >= t, "Yes", "No"),
+                            levels = c("Yes", "No"))
+      specificity_vec(cand5_test_predictions$citation_issued, pred_class)
+    }),
+    youden_j = sens + spec - 1
+  )
+
+cand5_best_threshold <- cand5_threshold_grid |> slice_max(youden_j, n = 1) |> pull(threshold)
+cat("Candidate 5 Youden's-J-optimal threshold:", cand5_best_threshold, "\n")
+
+cand5_test_predictions <- cand5_test_predictions |>
+  mutate(.pred_class = factor(if_else(.pred_Yes >= cand5_best_threshold, "Yes", "No"),
+                               levels = c("Yes", "No")))
+
+metric_set(accuracy, sens, spec)(cand5_test_predictions,
+                                  truth = citation_issued,
+                                  estimate = .pred_class)
+```
+
+```{r}
+bind_rows(
+  test_predictions |>
+    roc_auc(truth = citation_issued, .pred_Yes) |>
+    mutate(model = "Candidate 4 (additive)"),
+  cand5_test_predictions |>
+    roc_auc(truth = citation_issued, .pred_Yes) |>
+    mutate(model = "Candidate 5 (sex x district)")
+) |>
+  select(model, .metric, .estimate)
+```
