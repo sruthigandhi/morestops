@@ -1,0 +1,1241 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en"><head>
+
+<meta charset="utf-8">
+<meta name="generator" content="quarto-1.9.38">
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+
+
+<title>New Orleans Traffic Stops: One XGBoost Model, Two Interpretations</title>
+<style>
+/* Default styles provided by pandoc.
+** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+*/
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+div.columns{display: flex; gap: min(4vw, 1.5em);}
+div.column{flex: auto; overflow-x: auto;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+ul.task-list{list-style: none;}
+ul.task-list li input[type="checkbox"] {
+  width: 0.8em;
+  margin: 0 0.8em 0.2em -1em; /* quarto-specific, see https://github.com/quarto-dev/quarto-cli/issues/4556 */ 
+  vertical-align: middle;
+}
+/* CSS for syntax highlighting */
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+  }
+pre.numberSource { margin-left: 3em;  padding-left: 4px; }
+div.sourceCode
+  {   }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+</style>
+
+
+<script src="morestops_files/libs/clipboard/clipboard.min.js"></script>
+<script src="morestops_files/libs/quarto-html/quarto.js" type="module"></script>
+<script src="morestops_files/libs/quarto-html/tabsets/tabsets.js" type="module"></script>
+<script src="morestops_files/libs/quarto-html/popper.min.js"></script>
+<script src="morestops_files/libs/quarto-html/tippy.umd.min.js"></script>
+<script src="morestops_files/libs/quarto-html/anchor.min.js"></script>
+<link href="morestops_files/libs/quarto-html/tippy.css" rel="stylesheet">
+<link href="morestops_files/libs/quarto-html/quarto-syntax-highlighting-15634bcf2e68342d4ad2dfa704d543f6.css" rel="stylesheet" id="quarto-text-highlighting-styles">
+<script src="morestops_files/libs/bootstrap/bootstrap.min.js"></script>
+<link href="morestops_files/libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
+<link href="morestops_files/libs/bootstrap/bootstrap-de9ea4695b5809f5b49b6072e50bb385.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+
+  <script src="https://cdnjs.cloudflare.com/polyfill/v3/polyfill.min.js?features=es6"></script>
+  <script defer="" src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml-full.js" type="text/javascript"></script>
+
+<script type="text/javascript">
+const typesetMath = (el) => {
+  if (window.MathJax) {
+    // MathJax Typeset
+    window.MathJax.typeset([el]);
+  } else if (window.katex) {
+    // KaTeX Render
+    var mathElements = el.getElementsByClassName("math");
+    var macros = [];
+    for (var i = 0; i < mathElements.length; i++) {
+      var texText = mathElements[i].firstChild;
+      if (mathElements[i].tagName == "SPAN" && texText && texText.data) {
+        window.katex.render(texText.data, mathElements[i], {
+          displayMode: mathElements[i].classList.contains('display'),
+          throwOnError: false,
+          macros: macros,
+          fleqn: false
+        });
+      }
+    }
+  }
+}
+window.Quarto = {
+  typesetMath
+};
+</script>
+
+</head>
+
+<body class="quarto-light">
+
+<div id="quarto-content" class="page-columns page-rows-contents page-layout-article">
+<div id="quarto-margin-sidebar" class="sidebar margin-sidebar">
+<div class="quarto-alternate-formats"><h2>Other Formats</h2><ul><li><a href="morestops.pdf"><i class="bi bi-file-pdf"></i>PDF</a></li></ul></div></div>
+<main class="content" id="quarto-document-content">
+
+<header id="title-block-header" class="quarto-title-block default">
+<div class="quarto-title">
+<h1 class="title">New Orleans Traffic Stops: One XGBoost Model, Two Interpretations</h1>
+<p class="subtitle lead">Predicting citations, and asking whether driver sex and district change that probability</p>
+</div>
+
+
+
+<div class="quarto-title-meta">
+
+    
+  
+    
+  </div>
+  
+
+
+</header>
+
+
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb1"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(tidyverse)</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(tidymodels)</span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(arrow)</span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(lubridate)</span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(xgboost)</span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(yardstick)</span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">10</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+<section id="question" class="level1">
+<h1>Question</h1>
+<p>Barfort, Klemmensen, and Larsen (2021) collected the lifespans of 3,587 candidates for US gubernatorial office, in order to estimate the causal effect of winning office on longevity. By comparing winners and losers of close elections — near coin flips — they argue the treatment is as good as randomly assigned.</p>
+<p>There are two scenarios, both answered from <strong>the same fitted model</strong>:</p>
+<ul>
+<li><strong>A department analyst asks (predictive):</strong> given a stop’s basic characteristics — the driver’s sex, age, hour of the stop, and district — what is the probability this stop results in a citation, and how many citations should we expect over a given period? Useful for forecasting citation volume, overall and by district, regardless of <em>why</em> the probability is what it is.</li>
+<li><strong>A researcher asks (causal, tentatively):</strong> what is the average causal effect of a driver’s sex — pretending, as an idealization, that sex could be assigned rather than observed — on the probability of receiving a citation, holding age, hour, and district fixed? And is that effect the same in every district, or does it vary district-to-district?</li>
+</ul>
+<p>We also ask a related predictive/causal question about <strong>district itself</strong>: does which district a stop happens in change the predicted citation probability, holding the driver’s sex, age, and hour fixed?</p>
+<p>Note that we use the same data, and the same fitted model, to answer all of this — exactly as Barfort et al.’s single lifespan model served both the life insurer and the researcher.</p>
+<p>Unlike Barfort et al.’s close elections, there is no natural experiment that randomly assigns sex, and none that randomly assigns district either. We fit the model, compute the comparisons anyway, and use Justice and Humility to show why none of these numbers can be read as causal effects without assumptions we have no way to justify.</p>
+</section>
+<section id="wisdom" class="level1">
+<h1>Wisdom</h1>
+<section id="preceptor-table" class="level2">
+<h2 class="anchored" data-anchor-id="preceptor-table">Preceptor Table</h2>
+<p>What are the units, outcome, and covariates for our questions?</p>
+<ul>
+<li><strong>Units:</strong> Analyst and researcher alike: each row is one traffic stop in New Orleans.</li>
+<li><strong>Outcome:</strong> <code>citation_issued</code> — whether the stop resulted in a citation. One observed outcome per row for the analyst; two <em>potential</em> outcomes per row for the researcher’s sex question (citation if male, citation if female).</li>
+<li><strong>Covariates:</strong> <code>subject_age</code>, <code>hour</code> (of the stop), <code>district</code>. For the analyst, <code>subject_sex</code> is just another covariate, exactly like <code>election_result</code> was just a covariate for the life insurer in Barfort et al.’s setup.</li>
+<li><strong>Treatment (researcher’s questions only):</strong> <code>subject_sex</code> (Male/Female) for the sex question; <code>district</code> for the district question. Both are variables whose causal effect the researcher’s questions are about.</li>
+<li><strong>Quantity of interest:</strong> Analyst: the expected citation probability for a stop, given its covariates, and the expected total number of citations over a period of stops, overall and by district. Researcher: the average difference between the two potential outcomes for sex — the average causal effect of being recorded as male rather than female, on citation probability — computed both overall and separately within each district; and the average difference in predicted probability associated with district itself, relative to a reference district.</li>
+</ul>
+</section>
+<section id="load-the-data" class="level2">
+<h2 class="anchored" data-anchor-id="load-the-data">Load the Data</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb2"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a>data_url <span class="ot">&lt;-</span> <span class="st">"https://stacks.stanford.edu/file/druid:yg821jf8611/yg821jf8611_la_new_orleans_2020_04_01.rds"</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>rds_path <span class="ot">&lt;-</span> <span class="st">"no_stops.rds"</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>parquet_path <span class="ot">&lt;-</span> <span class="st">"no_stops.parquet"</span></span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> (<span class="sc">!</span><span class="fu">file.exists</span>(parquet_path)) {</span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>  <span class="cf">if</span> (<span class="sc">!</span><span class="fu">file.exists</span>(rds_path)) {</span>
+<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a>    <span class="fu">download.file</span>(data_url, rds_path, <span class="at">mode =</span> <span class="st">"wb"</span>)</span>
+<span id="cb2-9"><a href="#cb2-9" aria-hidden="true" tabindex="-1"></a>  }</span>
+<span id="cb2-10"><a href="#cb2-10" aria-hidden="true" tabindex="-1"></a>  stops_raw <span class="ot">&lt;-</span> <span class="fu">readRDS</span>(rds_path)</span>
+<span id="cb2-11"><a href="#cb2-11" aria-hidden="true" tabindex="-1"></a>  <span class="fu">write_parquet</span>(stops_raw, parquet_path)</span>
+<span id="cb2-12"><a href="#cb2-12" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb2-13"><a href="#cb2-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-14"><a href="#cb2-14" aria-hidden="true" tabindex="-1"></a>stops_raw <span class="ot">&lt;-</span> <span class="fu">read_parquet</span>(parquet_path)</span>
+<span id="cb2-15"><a href="#cb2-15" aria-hidden="true" tabindex="-1"></a><span class="fu">glimpse</span>(stops_raw)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Rows: 512,092
+Columns: 32
+$ raw_row_number     &lt;chr&gt; "1", "9087", "9086", "267", "2", "7", "3", "4", "5"…
+$ date               &lt;date&gt; 2010-01-01, 2010-01-01, 2010-01-01, 2010-01-01, 20…
+$ time               &lt;time&gt; 01:11:00, 01:29:00, 01:29:00, 14:00:00, 02:06:00, …
+$ location           &lt;chr&gt; NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA,…
+$ lat                &lt;dbl&gt; NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA,…
+$ lng                &lt;dbl&gt; NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA,…
+$ district           &lt;chr&gt; "6", "7", "7", "7", "5", "5", "5", "5", "5", "5", "…
+$ zone               &lt;chr&gt; "E", "C", "C", "I", "D", "D", "D", "D", "D", "D", "…
+$ subject_age        &lt;int&gt; 26, 37, 37, 96, 17, 18, 18, 30, 21, 23, 20, 32, 28,…
+$ subject_race       &lt;fct&gt; black, black, black, black, black, black, black, bl…
+$ subject_sex        &lt;fct&gt; female, male, male, male, male, male, male, male, m…
+$ officer_assignment &lt;chr&gt; "6th  District", "7th  District", "7th  District", …
+$ type               &lt;fct&gt; vehicular, vehicular, vehicular, vehicular, NA, NA,…
+$ arrest_made        &lt;lgl&gt; FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FA…
+$ citation_issued    &lt;lgl&gt; FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FA…
+$ warning_issued     &lt;lgl&gt; FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FA…
+$ outcome            &lt;fct&gt; NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA,…
+$ contraband_found   &lt;lgl&gt; NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA,…
+$ contraband_drugs   &lt;lgl&gt; NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA,…
+$ contraband_weapons &lt;lgl&gt; NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA,…
+$ frisk_performed    &lt;lgl&gt; FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FA…
+$ search_conducted   &lt;lgl&gt; FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FA…
+$ search_person      &lt;lgl&gt; FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FA…
+$ search_vehicle     &lt;lgl&gt; FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FA…
+$ search_basis       &lt;fct&gt; NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA,…
+$ reason_for_stop    &lt;chr&gt; "TRAFFIC VIOLATION", "TRAFFIC VIOLATION", "TRAFFIC …
+$ vehicle_color      &lt;chr&gt; "BLACK", "BLUE", "BLUE", "GRAY", NA, NA, NA, NA, NA…
+$ vehicle_make       &lt;chr&gt; "DODGE", "NISSAN", "NISSAN", "JEEP", NA, NA, NA, NA…
+$ vehicle_model      &lt;chr&gt; "CARAVAN", "MURANO", "MURANO", "GRAND CHEROKEE", NA…
+$ vehicle_year       &lt;int&gt; 2005, 2005, 2005, 2003, NA, NA, NA, NA, NA, NA, NA,…
+$ raw_actions_taken  &lt;chr&gt; NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA,…
+$ raw_subject_race   &lt;chr&gt; "BLACK", "BLACK", "BLACK", "BLACK", "BLACK", "BLACK…</code></pre>
+</div>
+</div>
+</section>
+<section id="clean-the-data" class="level2">
+<h2 class="anchored" data-anchor-id="clean-the-data">Clean the Data</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb4"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a>stops <span class="ot">&lt;-</span> stops_raw <span class="sc">|&gt;</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">filter</span>(<span class="sc">!</span><span class="fu">is.na</span>(citation_issued), <span class="sc">!</span><span class="fu">is.na</span>(subject_sex),</span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>         <span class="sc">!</span><span class="fu">is.na</span>(subject_age), <span class="sc">!</span><span class="fu">is.na</span>(time), <span class="sc">!</span><span class="fu">is.na</span>(district)) <span class="sc">|&gt;</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>  <span class="fu">mutate</span>(</span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>    <span class="at">hour =</span> <span class="fu">as.integer</span>(<span class="fu">hour</span>(hms<span class="sc">::</span><span class="fu">as_hms</span>(time))),</span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a>    <span class="co"># "Yes" is listed FIRST so it is yardstick's default positive class</span></span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a>    <span class="co"># everywhere downstream -- this is what keeps sens/spec/roc_auc</span></span>
+<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a>    <span class="co"># consistent with each other later on.</span></span>
+<span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a>    <span class="at">citation_issued =</span> <span class="fu">factor</span>(citation_issued, <span class="at">levels =</span> <span class="fu">c</span>(<span class="cn">TRUE</span>, <span class="cn">FALSE</span>),</span>
+<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a>                              <span class="at">labels =</span> <span class="fu">c</span>(<span class="st">"Yes"</span>, <span class="st">"No"</span>)),</span>
+<span id="cb4-11"><a href="#cb4-11" aria-hidden="true" tabindex="-1"></a>    <span class="at">subject_sex =</span> <span class="fu">factor</span>(subject_sex),</span>
+<span id="cb4-12"><a href="#cb4-12" aria-hidden="true" tabindex="-1"></a>    <span class="co"># NOPD has 8 patrol districts; lump anything outside the common</span></span>
+<span id="cb4-13"><a href="#cb4-13" aria-hidden="true" tabindex="-1"></a>    <span class="co"># labels into "Other" rather than let a typo'd or rare code get</span></span>
+<span id="cb4-14"><a href="#cb4-14" aria-hidden="true" tabindex="-1"></a>    <span class="co"># its own dummy column with almost no data behind it.</span></span>
+<span id="cb4-15"><a href="#cb4-15" aria-hidden="true" tabindex="-1"></a>    <span class="at">district =</span> <span class="fu">fct_lump_n</span>(<span class="fu">factor</span>(district), <span class="at">n =</span> <span class="dv">8</span>)</span>
+<span id="cb4-16"><a href="#cb4-16" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">|&gt;</span></span>
+<span id="cb4-17"><a href="#cb4-17" aria-hidden="true" tabindex="-1"></a>  <span class="fu">select</span>(subject_sex, subject_age, hour, district, citation_issued) <span class="sc">|&gt;</span></span>
+<span id="cb4-18"><a href="#cb4-18" aria-hidden="true" tabindex="-1"></a>  <span class="fu">drop_na</span>()</span>
+<span id="cb4-19"><a href="#cb4-19" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-20"><a href="#cb4-20" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Rows:"</span>, <span class="fu">nrow</span>(stops), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Rows: 499306 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb6"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a>stops <span class="sc">|&gt;</span> <span class="fu">count</span>(district, <span class="at">sort =</span> <span class="cn">TRUE</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code># A tibble: 8 × 2
+  district     n
+  &lt;fct&gt;    &lt;int&gt;
+1 8        97931
+2 3        76574
+3 6        65914
+4 7        58722
+5 5        54965
+6 2        51475
+7 1        49380
+8 4        44345</code></pre>
+</div>
+</div>
+</section>
+<section id="target-imbalance" class="level2">
+<h2 class="anchored" data-anchor-id="target-imbalance">Target Imbalance</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb8"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a>stops <span class="sc">|&gt;</span></span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">count</span>(citation_issued) <span class="sc">|&gt;</span></span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">mutate</span>(<span class="at">percentage =</span> <span class="fu">round</span>(n <span class="sc">/</span> <span class="fu">sum</span>(n) <span class="sc">*</span> <span class="dv">100</span>, <span class="dv">1</span>))</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code># A tibble: 2 × 3
+  citation_issued      n percentage
+  &lt;fct&gt;            &lt;int&gt;      &lt;dbl&gt;
+1 Yes             136847       27.4
+2 No              362459       72.6</code></pre>
+</div>
+</div>
+<p>Citations are the minority class, at roughly 27%. A model that predicts “No” for every stop would score about 73% on accuracy alone without doing anything useful. We carry sensitivity, specificity, and ROC AUC through the whole analysis so a lazy model can’t hide behind a good top-line accuracy number.</p>
+</section>
+<section id="eda" class="level2">
+<h2 class="anchored" data-anchor-id="eda">EDA</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb10"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a>stops <span class="sc">|&gt;</span></span>
+<span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">group_by</span>(subject_sex) <span class="sc">|&gt;</span></span>
+<span id="cb10-3"><a href="#cb10-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">summarize</span>(<span class="at">citation_rate =</span> <span class="fu">mean</span>(citation_issued <span class="sc">==</span> <span class="st">"Yes"</span>), <span class="at">n =</span> <span class="fu">n</span>()) <span class="sc">|&gt;</span></span>
+<span id="cb10-4"><a href="#cb10-4" aria-hidden="true" tabindex="-1"></a>  <span class="fu">ggplot</span>(<span class="fu">aes</span>(<span class="at">x =</span> subject_sex, <span class="at">y =</span> citation_rate)) <span class="sc">+</span></span>
+<span id="cb10-5"><a href="#cb10-5" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_col</span>(<span class="at">fill =</span> <span class="st">"steelblue"</span>, <span class="at">width =</span> <span class="fl">0.5</span>) <span class="sc">+</span></span>
+<span id="cb10-6"><a href="#cb10-6" aria-hidden="true" tabindex="-1"></a>  <span class="fu">labs</span>(</span>
+<span id="cb10-7"><a href="#cb10-7" aria-hidden="true" tabindex="-1"></a>    <span class="at">title =</span> <span class="st">"Citation Rate by Driver Sex"</span>,</span>
+<span id="cb10-8"><a href="#cb10-8" aria-hidden="true" tabindex="-1"></a>    <span class="at">subtitle =</span> <span class="st">"A raw gap here mixes any real effect with confounding by age, hour, and district"</span>,</span>
+<span id="cb10-9"><a href="#cb10-9" aria-hidden="true" tabindex="-1"></a>    <span class="at">x =</span> <span class="st">"Driver Sex"</span>, <span class="at">y =</span> <span class="st">"Citation Rate"</span></span>
+<span id="cb10-10"><a href="#cb10-10" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb10-11"><a href="#cb10-11" aria-hidden="true" tabindex="-1"></a>  <span class="fu">theme_minimal</span>()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div>
+<figure class="figure">
+<p><img src="morestops_files/figure-html/eda-sex-1.png" class="img-fluid figure-img" width="576"></p>
+</figure>
+</div>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb11"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a>stops <span class="sc">|&gt;</span></span>
+<span id="cb11-2"><a href="#cb11-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">ggplot</span>(<span class="fu">aes</span>(<span class="at">x =</span> subject_age, <span class="at">fill =</span> citation_issued)) <span class="sc">+</span></span>
+<span id="cb11-3"><a href="#cb11-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_density</span>(<span class="at">alpha =</span> <span class="fl">0.5</span>) <span class="sc">+</span></span>
+<span id="cb11-4"><a href="#cb11-4" aria-hidden="true" tabindex="-1"></a>  <span class="fu">labs</span>(</span>
+<span id="cb11-5"><a href="#cb11-5" aria-hidden="true" tabindex="-1"></a>    <span class="at">title =</span> <span class="st">"Age Distribution by Citation Outcome"</span>,</span>
+<span id="cb11-6"><a href="#cb11-6" aria-hidden="true" tabindex="-1"></a>    <span class="at">x =</span> <span class="st">"Age"</span>, <span class="at">y =</span> <span class="st">"Density"</span>, <span class="at">fill =</span> <span class="st">"Cited"</span></span>
+<span id="cb11-7"><a href="#cb11-7" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb11-8"><a href="#cb11-8" aria-hidden="true" tabindex="-1"></a>  <span class="fu">theme_minimal</span>()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div>
+<figure class="figure">
+<p><img src="morestops_files/figure-html/eda-age-1.png" class="img-fluid figure-img" width="576"></p>
+</figure>
+</div>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb12"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a>stops <span class="sc">|&gt;</span></span>
+<span id="cb12-2"><a href="#cb12-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">group_by</span>(district) <span class="sc">|&gt;</span></span>
+<span id="cb12-3"><a href="#cb12-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">summarize</span>(<span class="at">citation_rate =</span> <span class="fu">mean</span>(citation_issued <span class="sc">==</span> <span class="st">"Yes"</span>), <span class="at">n =</span> <span class="fu">n</span>()) <span class="sc">|&gt;</span></span>
+<span id="cb12-4"><a href="#cb12-4" aria-hidden="true" tabindex="-1"></a>  <span class="fu">ggplot</span>(<span class="fu">aes</span>(<span class="at">x =</span> <span class="fu">fct_reorder</span>(district, citation_rate), <span class="at">y =</span> citation_rate)) <span class="sc">+</span></span>
+<span id="cb12-5"><a href="#cb12-5" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_col</span>(<span class="at">fill =</span> <span class="st">"darkorange"</span>) <span class="sc">+</span></span>
+<span id="cb12-6"><a href="#cb12-6" aria-hidden="true" tabindex="-1"></a>  <span class="fu">coord_flip</span>() <span class="sc">+</span></span>
+<span id="cb12-7"><a href="#cb12-7" aria-hidden="true" tabindex="-1"></a>  <span class="fu">labs</span>(</span>
+<span id="cb12-8"><a href="#cb12-8" aria-hidden="true" tabindex="-1"></a>    <span class="at">title =</span> <span class="st">"Citation Rate by District"</span>,</span>
+<span id="cb12-9"><a href="#cb12-9" aria-hidden="true" tabindex="-1"></a>    <span class="at">subtitle =</span> <span class="st">"Raw rates differ noticeably by district -- worth testing as a model covariate"</span>,</span>
+<span id="cb12-10"><a href="#cb12-10" aria-hidden="true" tabindex="-1"></a>    <span class="at">x =</span> <span class="cn">NULL</span>, <span class="at">y =</span> <span class="st">"Citation Rate"</span></span>
+<span id="cb12-11"><a href="#cb12-11" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb12-12"><a href="#cb12-12" aria-hidden="true" tabindex="-1"></a>  <span class="fu">theme_minimal</span>()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div>
+<figure class="figure">
+<p><img src="morestops_files/figure-html/eda-district-1.png" class="img-fluid figure-img" width="672"></p>
+</figure>
+</div>
+</div>
+</div>
+<p>The raw sex gap in the first plot is exactly the kind of comparison Barfort et al.’s close-election design was built to avoid trusting naively — age, hour, and district all plausibly differ by sex and all plausibly affect citation probability, so a raw gap is a tangle of confounding, not yet an effect of anything. The district plot shows real spread in raw citation rates, which is the motivation for testing district as a covariate in Courage.</p>
+</section>
+</section>
+<section id="justice" class="level1">
+<h1>Justice</h1>
+<section id="population-table" class="level2">
+<h2 class="anchored" data-anchor-id="population-table">Population Table</h2>
+<p>One row per stop, drawn from the population of New Orleans traffic stops across the years in this dataset. Data rows are the historical stops we have; Preceptor rows are stops the department might see going forward, with the same four covariates and the same outcome.</p>
+</section>
+<section id="probability-family-and-link" class="level2">
+<h2 class="anchored" data-anchor-id="probability-family-and-link">Probability Family and Link</h2>
+<p><code>citation_issued</code> is binary, so the natural probability family is <strong>Bernoulli</strong>, with a <strong>logit link</strong>. We use <strong>XGBoost with a <code>binary:logistic</code> objective</strong>, which targets <span class="math inline">\(P(\text{Citation} =
+\text{Yes} \mid X)\)</span> on the logit scale while letting boosted trees capture nonlinearities and interactions among sex, age, hour, and district that a linear model would miss.</p>
+<p><strong>A calibration note, stated up front so it governs a decision in Courage:</strong> it’s tempting to fix class imbalance by upweighting the minority class during training (e.g.&nbsp;XGBoost’s <code>scale_pos_weight</code>). That does improve <em>ranking</em> but does so by systematically inflating predicted probabilities away from the true base rate. Since the analyst’s use case includes a probability forecast, we do <strong>not</strong> use <code>scale_pos_weight</code>, and we treat the raw probability as the primary output rather than forcing it through a single hard threshold.</p>
+</section>
+<section id="assumptions" class="level2">
+<h2 class="anchored" data-anchor-id="assumptions">Assumptions</h2>
+<p>Why can’t the sex comparison be read causally the way Barfort et al.’s could?</p>
+<p>Barfort et al.&nbsp;could treat winning a close election as <em>as-if</em> randomly assigned, because margin-of-victory ties itself to nothing else about the candidate near the cutoff. <strong>Sex has no equivalent cutoff.</strong> It is fixed long before the stop, and it plausibly correlates with unmeasured things — driving behavior, vehicle type, officer expectations — that also affect citation probability.</p>
+<p><strong>District is a different kind of variable, but not a cleaner one.</strong> Unlike sex, district is not a trait of the driver, so it doesn’t raise the same immediate ethical framing. But district assignment is still not random: which district a stop happens in reflects where the department allocates patrols, neighborhood-level policy differences, and where drivers happen to be — all of which can independently predict citation rates for reasons that have nothing to do with any individual driver’s sex, age, or behavior. Adding district to the model can help isolate the sex effect from <em>one</em> source of geographic confounding, but district itself is just as unearned a “treatment” as sex is; we should not read the district comparison below as causal either.</p>
+<p>For any of these forced comparisons to mean something causally, we would need:</p>
+<ul>
+<li><strong>Exchangeability</strong>: within the same age, hour, and district, whether a driver is male or female (or within the same age, hour, and sex, which district a stop occurs in) is unrelated to anything else that affects citation probability. Close elections earned this for Barfort et al.; nothing here earns it for us.</li>
+<li><strong>Positivity</strong>: both sexes, and a reasonable range of ages and hours, appear within each district in the data (checkable).</li>
+<li><strong>SUTVA</strong>: one driver’s sex or district doesn’t affect another driver’s potential outcome — plausible for independent stops.</li>
+</ul>
+<p>We compute the comparisons anyway, exactly as Barfort et al.’s critics stress-tested the headline estimate — but only Positivity is defensible here. Humility returns to this.</p>
+</section>
+</section>
+<section id="courage" class="level1">
+<h1>Courage</h1>
+<p>The abstract data generating mechanism coming out of Justice is an XGBoost classifier targeting the logit of <span class="math inline">\(P(\text{Citation} =
+\text{Yes})\)</span>. Following the same build-up-candidate-models structure as the governors exercise, we fit a sequence of models, adding covariates one at a time, and read off the forced sex comparison after each.</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb13"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a>stops_split <span class="ot">&lt;-</span> <span class="fu">initial_split</span>(stops, <span class="at">prop =</span> <span class="fl">0.75</span>, <span class="at">strata =</span> citation_issued)</span>
+<span id="cb13-2"><a href="#cb13-2" aria-hidden="true" tabindex="-1"></a>stops_train <span class="ot">&lt;-</span> <span class="fu">training</span>(stops_split)</span>
+<span id="cb13-3"><a href="#cb13-3" aria-hidden="true" tabindex="-1"></a>stops_test  <span class="ot">&lt;-</span> <span class="fu">testing</span>(stops_split)</span>
+<span id="cb13-4"><a href="#cb13-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-5"><a href="#cb13-5" aria-hidden="true" tabindex="-1"></a>xgb_spec <span class="ot">&lt;-</span> <span class="fu">boost_tree</span>(<span class="at">trees =</span> <span class="dv">300</span>, <span class="at">tree_depth =</span> <span class="dv">4</span>, <span class="at">learn_rate =</span> <span class="fl">0.05</span>) <span class="sc">|&gt;</span></span>
+<span id="cb13-6"><a href="#cb13-6" aria-hidden="true" tabindex="-1"></a>  <span class="fu">set_engine</span>(<span class="st">"xgboost"</span>, <span class="at">objective =</span> <span class="st">"binary:logistic"</span>) <span class="sc">|&gt;</span></span>
+<span id="cb13-7"><a href="#cb13-7" aria-hidden="true" tabindex="-1"></a>  <span class="fu">set_mode</span>(<span class="st">"classification"</span>)</span>
+<span id="cb13-8"><a href="#cb13-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-9"><a href="#cb13-9" aria-hidden="true" tabindex="-1"></a><span class="co"># Helper: fit a workflow from a formula, and report the average forced</span></span>
+<span id="cb13-10"><a href="#cb13-10" aria-hidden="true" tabindex="-1"></a><span class="co"># sex comparison, mirroring avg_comparisons().</span></span>
+<span id="cb13-11"><a href="#cb13-11" aria-hidden="true" tabindex="-1"></a>fit_and_compare_sex <span class="ot">&lt;-</span> <span class="cf">function</span>(formula, data) {</span>
+<span id="cb13-12"><a href="#cb13-12" aria-hidden="true" tabindex="-1"></a>  rec <span class="ot">&lt;-</span> <span class="fu">recipe</span>(formula, <span class="at">data =</span> data) <span class="sc">|&gt;</span></span>
+<span id="cb13-13"><a href="#cb13-13" aria-hidden="true" tabindex="-1"></a>    <span class="fu">step_dummy</span>(<span class="fu">all_nominal_predictors</span>(), <span class="at">one_hot =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb13-14"><a href="#cb13-14" aria-hidden="true" tabindex="-1"></a>  wf <span class="ot">&lt;-</span> <span class="fu">workflow</span>() <span class="sc">|&gt;</span> <span class="fu">add_recipe</span>(rec) <span class="sc">|&gt;</span> <span class="fu">add_model</span>(xgb_spec)</span>
+<span id="cb13-15"><a href="#cb13-15" aria-hidden="true" tabindex="-1"></a>  fit_obj <span class="ot">&lt;-</span> <span class="fu">fit</span>(wf, <span class="at">data =</span> data)</span>
+<span id="cb13-16"><a href="#cb13-16" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-17"><a href="#cb13-17" aria-hidden="true" tabindex="-1"></a>  sex_levels <span class="ot">&lt;-</span> <span class="fu">levels</span>(data<span class="sc">$</span>subject_sex)</span>
+<span id="cb13-18"><a href="#cb13-18" aria-hidden="true" tabindex="-1"></a>  forced_male <span class="ot">&lt;-</span> data <span class="sc">|&gt;</span> <span class="fu">mutate</span>(<span class="at">subject_sex =</span> <span class="fu">factor</span>(<span class="st">"male"</span>, <span class="at">levels =</span> sex_levels))</span>
+<span id="cb13-19"><a href="#cb13-19" aria-hidden="true" tabindex="-1"></a>  forced_female <span class="ot">&lt;-</span> data <span class="sc">|&gt;</span> <span class="fu">mutate</span>(<span class="at">subject_sex =</span> <span class="fu">factor</span>(<span class="st">"female"</span>, <span class="at">levels =</span> sex_levels))</span>
+<span id="cb13-20"><a href="#cb13-20" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-21"><a href="#cb13-21" aria-hidden="true" tabindex="-1"></a>  pred_male <span class="ot">&lt;-</span> <span class="fu">predict</span>(fit_obj, <span class="at">new_data =</span> forced_male, <span class="at">type =</span> <span class="st">"prob"</span>)<span class="sc">$</span>.pred_Yes</span>
+<span id="cb13-22"><a href="#cb13-22" aria-hidden="true" tabindex="-1"></a>  pred_female <span class="ot">&lt;-</span> <span class="fu">predict</span>(fit_obj, <span class="at">new_data =</span> forced_female, <span class="at">type =</span> <span class="st">"prob"</span>)<span class="sc">$</span>.pred_Yes</span>
+<span id="cb13-23"><a href="#cb13-23" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-24"><a href="#cb13-24" aria-hidden="true" tabindex="-1"></a>  <span class="fu">list</span>(<span class="at">fit =</span> fit_obj, <span class="at">effect =</span> <span class="fu">mean</span>(pred_male <span class="sc">-</span> pred_female))</span>
+<span id="cb13-25"><a href="#cb13-25" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+<section id="candidate-1-citation-sex-only" class="level2">
+<h2 class="anchored" data-anchor-id="candidate-1-citation-sex-only">Candidate 1: Citation ~ Sex Only</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb14"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a>cand1 <span class="ot">&lt;-</span> <span class="fu">fit_and_compare_sex</span>(citation_issued <span class="sc">~</span> subject_sex, <span class="at">data =</span> stops_train)</span>
+<span id="cb14-2"><a href="#cb14-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb14-3"><a href="#cb14-3" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Candidate 1 (sex only) forced comparison, Male - Female:"</span>,</span>
+<span id="cb14-4"><a href="#cb14-4" aria-hidden="true" tabindex="-1"></a>    <span class="fu">round</span>(cand1<span class="sc">$</span>effect, <span class="dv">4</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Candidate 1 (sex only) forced comparison, Male - Female: -0.0449 </code></pre>
+</div>
+</div>
+<p><strong>Interpretation:</strong> with nothing else in the model, forcing sex to Male instead of Female changes the predicted citation probability by about -4.5 percentage points. Because sex is the only input, this candidate can’t distinguish an effect of sex from sex’s correlation with age, hour, or district.</p>
+</section>
+<section id="candidate-2-add-age" class="level2">
+<h2 class="anchored" data-anchor-id="candidate-2-add-age">Candidate 2: Add Age</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb16"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a>cand2 <span class="ot">&lt;-</span> <span class="fu">fit_and_compare_sex</span>(citation_issued <span class="sc">~</span> subject_sex <span class="sc">+</span> subject_age,</span>
+<span id="cb16-2"><a href="#cb16-2" aria-hidden="true" tabindex="-1"></a>                              <span class="at">data =</span> stops_train)</span>
+<span id="cb16-3"><a href="#cb16-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb16-4"><a href="#cb16-4" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Candidate 2 (+ age) forced comparison:"</span>, <span class="fu">round</span>(cand2<span class="sc">$</span>effect, <span class="dv">4</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Candidate 2 (+ age) forced comparison: -0.0395 </code></pre>
+</div>
+</div>
+<p><strong>Interpretation:</strong> age barely moves the sex effect. This is consistent with the EDA, where the two sexes’ age distributions looked broadly similar — an early hint that age is not the main confounder here.</p>
+</section>
+<section id="candidate-3-add-hour" class="level2">
+<h2 class="anchored" data-anchor-id="candidate-3-add-hour">Candidate 3: Add Hour</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb18"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb18-1"><a href="#cb18-1" aria-hidden="true" tabindex="-1"></a>cand3 <span class="ot">&lt;-</span> <span class="fu">fit_and_compare_sex</span>(citation_issued <span class="sc">~</span> subject_sex <span class="sc">+</span> subject_age <span class="sc">+</span> hour,</span>
+<span id="cb18-2"><a href="#cb18-2" aria-hidden="true" tabindex="-1"></a>                              <span class="at">data =</span> stops_train)</span>
+<span id="cb18-3"><a href="#cb18-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb18-4"><a href="#cb18-4" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Candidate 3 (+ age, hour) forced comparison:"</span>, <span class="fu">round</span>(cand3<span class="sc">$</span>effect, <span class="dv">4</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Candidate 3 (+ age, hour) forced comparison: -0.033 </code></pre>
+</div>
+</div>
+<p><strong>Interpretation:</strong> adding hour moves the estimate a bit further. If men and women in this data tend to be stopped at somewhat different times of day, and citation rates vary by hour, then hour was absorbing part of what looked like a sex effect in Candidates 1 and 2 — the same kind of entanglement <code>win_margin</code> had with <code>election_result</code> in the governors exercise, just discovered here instead of built in by design.</p>
+</section>
+<section id="candidate-4-add-district" class="level2">
+<h2 class="anchored" data-anchor-id="candidate-4-add-district">Candidate 4: Add District</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb20"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb20-1"><a href="#cb20-1" aria-hidden="true" tabindex="-1"></a>cand4 <span class="ot">&lt;-</span> <span class="fu">fit_and_compare_sex</span>(citation_issued <span class="sc">~</span> subject_sex <span class="sc">+</span> subject_age <span class="sc">+</span> hour <span class="sc">+</span> district,</span>
+<span id="cb20-2"><a href="#cb20-2" aria-hidden="true" tabindex="-1"></a>                              <span class="at">data =</span> stops_train)</span>
+<span id="cb20-3"><a href="#cb20-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb20-4"><a href="#cb20-4" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Candidate 4 (+ age, hour, district) forced comparison:"</span>, <span class="fu">round</span>(cand4<span class="sc">$</span>effect, <span class="dv">4</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Candidate 4 (+ age, hour, district) forced comparison: -0.0315 </code></pre>
+</div>
+</div>
+<p><strong>Interpretation:</strong> does adding district move the sex estimate? Compare <code>cand4$effect</code> to <code>cand3$effect</code>. If it moves noticeably, that tells us district was absorbing some geographic pattern that had been folded into the sex estimate — for instance, if men and women in this data tend to be stopped in somewhat different districts, and citation rates vary by district, Candidate 3 would have misattributed part of a district effect to sex. District also earns its place on its own terms: the EDA showed real spread in raw citation rates by district, which a model without it cannot use at all.</p>
+</section>
+<section id="the-data-generating-mechanism" class="level2">
+<h2 class="anchored" data-anchor-id="the-data-generating-mechanism">The Data Generating Mechanism</h2>
+<p>We choose Candidate 4, the full model: sex, age, hour, and district. Each covariate earned its place — age and hour by (at least potentially) moving the sex estimate in Candidates 2–3, and district both by moving it further here and by capturing real variation the EDA already showed. This is our data generating mechanism: an XGBoost classifier of <span class="math inline">\(P(\text{Citation} = \text{Yes})\)</span> from sex, age, hour, and district, with no class reweighting so predicted probabilities stay calibrated.</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb22"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb22-1"><a href="#cb22-1" aria-hidden="true" tabindex="-1"></a>stops_recipe <span class="ot">&lt;-</span> <span class="fu">recipe</span>(citation_issued <span class="sc">~</span> subject_sex <span class="sc">+</span> subject_age <span class="sc">+</span> hour <span class="sc">+</span> district,</span>
+<span id="cb22-2"><a href="#cb22-2" aria-hidden="true" tabindex="-1"></a>                        <span class="at">data =</span> stops_train) <span class="sc">|&gt;</span></span>
+<span id="cb22-3"><a href="#cb22-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">step_dummy</span>(<span class="fu">all_nominal_predictors</span>(), <span class="at">one_hot =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb22-4"><a href="#cb22-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-5"><a href="#cb22-5" aria-hidden="true" tabindex="-1"></a>stops_workflow <span class="ot">&lt;-</span> <span class="fu">workflow</span>() <span class="sc">|&gt;</span></span>
+<span id="cb22-6"><a href="#cb22-6" aria-hidden="true" tabindex="-1"></a>  <span class="fu">add_recipe</span>(stops_recipe) <span class="sc">|&gt;</span></span>
+<span id="cb22-7"><a href="#cb22-7" aria-hidden="true" tabindex="-1"></a>  <span class="fu">add_model</span>(xgb_spec)</span>
+<span id="cb22-8"><a href="#cb22-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-9"><a href="#cb22-9" aria-hidden="true" tabindex="-1"></a>stops_fit <span class="ot">&lt;-</span> <span class="fu">fit</span>(stops_workflow, <span class="at">data =</span> stops_train)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+</section>
+<section id="calibration-check" class="level2">
+<h2 class="anchored" data-anchor-id="calibration-check">Calibration Check</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb23"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb23-1"><a href="#cb23-1" aria-hidden="true" tabindex="-1"></a>test_predictions <span class="ot">&lt;-</span> <span class="fu">augment</span>(stops_fit, <span class="at">new_data =</span> stops_test)</span>
+<span id="cb23-2"><a href="#cb23-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb23-3"><a href="#cb23-3" aria-hidden="true" tabindex="-1"></a>actual_rate <span class="ot">&lt;-</span> <span class="fu">mean</span>(stops_test<span class="sc">$</span>citation_issued <span class="sc">==</span> <span class="st">"Yes"</span>)</span>
+<span id="cb23-4"><a href="#cb23-4" aria-hidden="true" tabindex="-1"></a>predicted_rate <span class="ot">&lt;-</span> <span class="fu">mean</span>(test_predictions<span class="sc">$</span>.pred_Yes)</span>
+<span id="cb23-5"><a href="#cb23-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb23-6"><a href="#cb23-6" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Actual citation rate in test set:   "</span>, <span class="fu">round</span>(actual_rate, <span class="dv">3</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Actual citation rate in test set:    0.274 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb25"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb25-1"><a href="#cb25-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Model's average predicted P(Yes):   "</span>, <span class="fu">round</span>(predicted_rate, <span class="dv">3</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Model's average predicted P(Yes):    0.274 </code></pre>
+</div>
+</div>
+<p>These two numbers should be close, the same way <code>check_predictions()</code> asked the simulated lifespan distribution to resemble the observed one in the governors exercise.</p>
+</section>
+<section id="ranking-quality-roc-auc" class="level2">
+<h2 class="anchored" data-anchor-id="ranking-quality-roc-auc">Ranking Quality: ROC AUC</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb27"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb27-1"><a href="#cb27-1" aria-hidden="true" tabindex="-1"></a>test_predictions <span class="sc">|&gt;</span> <span class="fu">roc_auc</span>(<span class="at">truth =</span> citation_issued, .pred_Yes)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code># A tibble: 1 × 3
+  .metric .estimator .estimate
+  &lt;chr&gt;   &lt;chr&gt;          &lt;dbl&gt;
+1 roc_auc binary         0.631</code></pre>
+</div>
+</div>
+</section>
+<section id="does-the-analyst-need-a-hard-threshold" class="level2">
+<h2 class="anchored" data-anchor-id="does-the-analyst-need-a-hard-threshold">Does the Analyst Need a Hard Threshold?</h2>
+<p>For volume planning, the analyst doesn’t need <code>.pred_class</code> at all — just the sum of raw probabilities:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb29"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb29-1"><a href="#cb29-1" aria-hidden="true" tabindex="-1"></a>expected_total <span class="ot">&lt;-</span> <span class="fu">sum</span>(test_predictions<span class="sc">$</span>.pred_Yes)</span>
+<span id="cb29-2"><a href="#cb29-2" aria-hidden="true" tabindex="-1"></a>actual_total   <span class="ot">&lt;-</span> <span class="fu">sum</span>(test_predictions<span class="sc">$</span>citation_issued <span class="sc">==</span> <span class="st">"Yes"</span>)</span>
+<span id="cb29-3"><a href="#cb29-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb29-4"><a href="#cb29-4" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Test set size:                 "</span>, <span class="fu">nrow</span>(test_predictions), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Test set size:                  124827 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb31"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb31-1"><a href="#cb31-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Actual citations in test set:  "</span>, actual_total, <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Actual citations in test set:   34212 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb33"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb33-1"><a href="#cb33-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Expected citations (sum of P): "</span>, <span class="fu">round</span>(expected_total, <span class="dv">1</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Expected citations (sum of P):  34245.3 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb35"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb35-1"><a href="#cb35-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Ratio, expected / actual:      "</span>, <span class="fu">round</span>(expected_total <span class="sc">/</span> actual_total, <span class="dv">3</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Ratio, expected / actual:       1.001 </code></pre>
+</div>
+</div>
+<p>Because the model is calibrated, <span class="math inline">\(\sum P(\text{Yes})\)</span> is a direct, threshold-free estimate of expected citation count over any block of stops — no classification decision required.</p>
+</section>
+<section id="if-a-hard-threshold-is-needed-for-another-purpose" class="level2">
+<h2 class="anchored" data-anchor-id="if-a-hard-threshold-is-needed-for-another-purpose">If a Hard Threshold Is Needed for Another Purpose</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb37"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb37-1"><a href="#cb37-1" aria-hidden="true" tabindex="-1"></a>threshold_grid <span class="ot">&lt;-</span> <span class="fu">tibble</span>(<span class="at">threshold =</span> <span class="fu">seq</span>(<span class="fl">0.05</span>, <span class="fl">0.95</span>, <span class="at">by =</span> <span class="fl">0.01</span>)) <span class="sc">|&gt;</span></span>
+<span id="cb37-2"><a href="#cb37-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">mutate</span>(</span>
+<span id="cb37-3"><a href="#cb37-3" aria-hidden="true" tabindex="-1"></a>    <span class="at">sens =</span> <span class="fu">map_dbl</span>(threshold, <span class="cf">function</span>(t) {</span>
+<span id="cb37-4"><a href="#cb37-4" aria-hidden="true" tabindex="-1"></a>      pred_class <span class="ot">&lt;-</span> <span class="fu">factor</span>(<span class="fu">if_else</span>(test_predictions<span class="sc">$</span>.pred_Yes <span class="sc">&gt;=</span> t, <span class="st">"Yes"</span>, <span class="st">"No"</span>),</span>
+<span id="cb37-5"><a href="#cb37-5" aria-hidden="true" tabindex="-1"></a>                            <span class="at">levels =</span> <span class="fu">c</span>(<span class="st">"Yes"</span>, <span class="st">"No"</span>))</span>
+<span id="cb37-6"><a href="#cb37-6" aria-hidden="true" tabindex="-1"></a>      <span class="fu">sensitivity_vec</span>(test_predictions<span class="sc">$</span>citation_issued, pred_class)</span>
+<span id="cb37-7"><a href="#cb37-7" aria-hidden="true" tabindex="-1"></a>    }),</span>
+<span id="cb37-8"><a href="#cb37-8" aria-hidden="true" tabindex="-1"></a>    <span class="at">spec =</span> <span class="fu">map_dbl</span>(threshold, <span class="cf">function</span>(t) {</span>
+<span id="cb37-9"><a href="#cb37-9" aria-hidden="true" tabindex="-1"></a>      pred_class <span class="ot">&lt;-</span> <span class="fu">factor</span>(<span class="fu">if_else</span>(test_predictions<span class="sc">$</span>.pred_Yes <span class="sc">&gt;=</span> t, <span class="st">"Yes"</span>, <span class="st">"No"</span>),</span>
+<span id="cb37-10"><a href="#cb37-10" aria-hidden="true" tabindex="-1"></a>                            <span class="at">levels =</span> <span class="fu">c</span>(<span class="st">"Yes"</span>, <span class="st">"No"</span>))</span>
+<span id="cb37-11"><a href="#cb37-11" aria-hidden="true" tabindex="-1"></a>      <span class="fu">specificity_vec</span>(test_predictions<span class="sc">$</span>citation_issued, pred_class)</span>
+<span id="cb37-12"><a href="#cb37-12" aria-hidden="true" tabindex="-1"></a>    }),</span>
+<span id="cb37-13"><a href="#cb37-13" aria-hidden="true" tabindex="-1"></a>    <span class="at">youden_j =</span> sens <span class="sc">+</span> spec <span class="sc">-</span> <span class="dv">1</span></span>
+<span id="cb37-14"><a href="#cb37-14" aria-hidden="true" tabindex="-1"></a>  )</span>
+<span id="cb37-15"><a href="#cb37-15" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb37-16"><a href="#cb37-16" aria-hidden="true" tabindex="-1"></a>best_threshold <span class="ot">&lt;-</span> threshold_grid <span class="sc">|&gt;</span> <span class="fu">slice_max</span>(youden_j, <span class="at">n =</span> <span class="dv">1</span>) <span class="sc">|&gt;</span> <span class="fu">pull</span>(threshold)</span>
+<span id="cb37-17"><a href="#cb37-17" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb37-18"><a href="#cb37-18" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Threshold that maximizes sensitivity + specificity:"</span>, best_threshold, <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Threshold that maximizes sensitivity + specificity: 0.29 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb39"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb39-1"><a href="#cb39-1" aria-hidden="true" tabindex="-1"></a>threshold_grid <span class="sc">|&gt;</span></span>
+<span id="cb39-2"><a href="#cb39-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">pivot_longer</span>(<span class="fu">c</span>(sens, spec), <span class="at">names_to =</span> <span class="st">"metric"</span>, <span class="at">values_to =</span> <span class="st">"value"</span>) <span class="sc">|&gt;</span></span>
+<span id="cb39-3"><a href="#cb39-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">ggplot</span>(<span class="fu">aes</span>(<span class="at">x =</span> threshold, <span class="at">y =</span> value, <span class="at">color =</span> metric)) <span class="sc">+</span></span>
+<span id="cb39-4"><a href="#cb39-4" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_line</span>(<span class="at">linewidth =</span> <span class="dv">1</span>) <span class="sc">+</span></span>
+<span id="cb39-5"><a href="#cb39-5" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_vline</span>(<span class="at">xintercept =</span> best_threshold, <span class="at">linetype =</span> <span class="st">"dashed"</span>) <span class="sc">+</span></span>
+<span id="cb39-6"><a href="#cb39-6" aria-hidden="true" tabindex="-1"></a>  <span class="fu">labs</span>(</span>
+<span id="cb39-7"><a href="#cb39-7" aria-hidden="true" tabindex="-1"></a>    <span class="at">title =</span> <span class="st">"Sensitivity and Specificity Across Thresholds"</span>,</span>
+<span id="cb39-8"><a href="#cb39-8" aria-hidden="true" tabindex="-1"></a>    <span class="at">subtitle =</span> <span class="st">"Dashed line marks the Youden's-J-optimal threshold"</span>,</span>
+<span id="cb39-9"><a href="#cb39-9" aria-hidden="true" tabindex="-1"></a>    <span class="at">x =</span> <span class="st">"Classification Threshold"</span>, <span class="at">y =</span> <span class="st">"Value"</span>, <span class="at">color =</span> <span class="cn">NULL</span></span>
+<span id="cb39-10"><a href="#cb39-10" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb39-11"><a href="#cb39-11" aria-hidden="true" tabindex="-1"></a>  <span class="fu">theme_minimal</span>()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div>
+<figure class="figure">
+<p><img src="morestops_files/figure-html/choose-threshold-1.png" class="img-fluid figure-img" width="672"></p>
+</figure>
+</div>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb40"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb40-1"><a href="#cb40-1" aria-hidden="true" tabindex="-1"></a>test_predictions <span class="ot">&lt;-</span> test_predictions <span class="sc">|&gt;</span></span>
+<span id="cb40-2"><a href="#cb40-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">mutate</span>(<span class="at">.pred_class =</span> <span class="fu">factor</span>(<span class="fu">if_else</span>(.pred_Yes <span class="sc">&gt;=</span> best_threshold, <span class="st">"Yes"</span>, <span class="st">"No"</span>),</span>
+<span id="cb40-3"><a href="#cb40-3" aria-hidden="true" tabindex="-1"></a>                               <span class="at">levels =</span> <span class="fu">c</span>(<span class="st">"Yes"</span>, <span class="st">"No"</span>)))</span>
+<span id="cb40-4"><a href="#cb40-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb40-5"><a href="#cb40-5" aria-hidden="true" tabindex="-1"></a><span class="fu">metric_set</span>(accuracy, sens, spec)(test_predictions,</span>
+<span id="cb40-6"><a href="#cb40-6" aria-hidden="true" tabindex="-1"></a>                                  <span class="at">truth =</span> citation_issued,</span>
+<span id="cb40-7"><a href="#cb40-7" aria-hidden="true" tabindex="-1"></a>                                  <span class="at">estimate =</span> .pred_class)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code># A tibble: 3 × 3
+  .metric  .estimator .estimate
+  &lt;chr&gt;    &lt;chr&gt;          &lt;dbl&gt;
+1 accuracy binary         0.613
+2 sens     binary         0.546
+3 spec     binary         0.639</code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb42"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb42-1"><a href="#cb42-1" aria-hidden="true" tabindex="-1"></a>naive_accuracy <span class="ot">&lt;-</span> <span class="fu">max</span>(<span class="fu">prop.table</span>(<span class="fu">table</span>(stops_test<span class="sc">$</span>citation_issued)))</span>
+<span id="cb42-2"><a href="#cb42-2" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Naive majority-class accuracy:"</span>, <span class="fu">round</span>(naive_accuracy, <span class="dv">3</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Naive majority-class accuracy: 0.726 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb44"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb44-1"><a href="#cb44-1" aria-hidden="true" tabindex="-1"></a>test_predictions <span class="sc">|&gt;</span></span>
+<span id="cb44-2"><a href="#cb44-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">conf_mat</span>(<span class="at">truth =</span> citation_issued, <span class="at">estimate =</span> .pred_class) <span class="sc">|&gt;</span></span>
+<span id="cb44-3"><a href="#cb44-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">autoplot</span>(<span class="at">type =</span> <span class="st">"heatmap"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div>
+<figure class="figure">
+<p><img src="morestops_files/figure-html/apply-threshold-1.png" class="img-fluid figure-img" width="672"></p>
+</figure>
+</div>
+</div>
+</div>
+<p>Accuracy at this threshold may sit below the naive baseline — that’s the deliberate cost of a balanced sensitivity/specificity trade-off on an imbalanced target, not a sign the model is broken. Prefer the threshold-free volume forecast above whenever the task allows it.</p>
+</section>
+</section>
+<section id="temperance" class="level1">
+<h1>Temperance</h1>
+<section id="average-predicted-probability-by-sex" class="level2">
+<h2 class="anchored" data-anchor-id="average-predicted-probability-by-sex">Average Predicted Probability by Sex</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb45"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb45-1"><a href="#cb45-1" aria-hidden="true" tabindex="-1"></a>test_predictions <span class="sc">|&gt;</span></span>
+<span id="cb45-2"><a href="#cb45-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">group_by</span>(subject_sex) <span class="sc">|&gt;</span></span>
+<span id="cb45-3"><a href="#cb45-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">summarize</span>(<span class="at">mean_predicted_prob =</span> <span class="fu">mean</span>(.pred_Yes), <span class="at">n =</span> <span class="fu">n</span>())</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code># A tibble: 2 × 3
+  subject_sex mean_predicted_prob     n
+  &lt;fct&gt;                     &lt;dbl&gt; &lt;int&gt;
+1 male                      0.261 88169
+2 female                    0.306 36658</code></pre>
+</div>
+</div>
+</section>
+<section id="comparisons-sex-overall" class="level2">
+<h2 class="anchored" data-anchor-id="comparisons-sex-overall">Comparisons: Sex, Overall</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb47"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb47-1"><a href="#cb47-1" aria-hidden="true" tabindex="-1"></a>sex_levels <span class="ot">&lt;-</span> <span class="fu">levels</span>(stops_train<span class="sc">$</span>subject_sex)</span>
+<span id="cb47-2"><a href="#cb47-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb47-3"><a href="#cb47-3" aria-hidden="true" tabindex="-1"></a>forced_male <span class="ot">&lt;-</span> test_predictions <span class="sc">|&gt;</span></span>
+<span id="cb47-4"><a href="#cb47-4" aria-hidden="true" tabindex="-1"></a>  <span class="fu">mutate</span>(<span class="at">subject_sex =</span> <span class="fu">factor</span>(<span class="st">"male"</span>, <span class="at">levels =</span> sex_levels))</span>
+<span id="cb47-5"><a href="#cb47-5" aria-hidden="true" tabindex="-1"></a>forced_female <span class="ot">&lt;-</span> test_predictions <span class="sc">|&gt;</span></span>
+<span id="cb47-6"><a href="#cb47-6" aria-hidden="true" tabindex="-1"></a>  <span class="fu">mutate</span>(<span class="at">subject_sex =</span> <span class="fu">factor</span>(<span class="st">"female"</span>, <span class="at">levels =</span> sex_levels))</span>
+<span id="cb47-7"><a href="#cb47-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb47-8"><a href="#cb47-8" aria-hidden="true" tabindex="-1"></a>pred_male   <span class="ot">&lt;-</span> <span class="fu">predict</span>(stops_fit, <span class="at">new_data =</span> forced_male,   <span class="at">type =</span> <span class="st">"prob"</span>)<span class="sc">$</span>.pred_Yes</span>
+<span id="cb47-9"><a href="#cb47-9" aria-hidden="true" tabindex="-1"></a>pred_female <span class="ot">&lt;-</span> <span class="fu">predict</span>(stops_fit, <span class="at">new_data =</span> forced_female, <span class="at">type =</span> <span class="st">"prob"</span>)<span class="sc">$</span>.pred_Yes</span>
+<span id="cb47-10"><a href="#cb47-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb47-11"><a href="#cb47-11" aria-hidden="true" tabindex="-1"></a>sex_effect <span class="ot">&lt;-</span> <span class="fu">mean</span>(pred_male <span class="sc">-</span> pred_female)</span>
+<span id="cb47-12"><a href="#cb47-12" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Average difference in predicted citation probability, Male vs Female:"</span>,</span>
+<span id="cb47-13"><a href="#cb47-13" aria-hidden="true" tabindex="-1"></a>    <span class="fu">round</span>(sex_effect, <span class="dv">4</span>), <span class="st">"("</span>, <span class="fu">round</span>(sex_effect <span class="sc">*</span> <span class="dv">100</span>, <span class="dv">2</span>), <span class="st">"pct pts )</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Average difference in predicted citation probability, Male vs Female: -0.0315 ( -3.15 pct pts )</code></pre>
+</div>
+</div>
+<p>Stated the way the researcher would say it out loud: <em>women get citations about 3.2% more often than men, on average, holding age, hour, and district fixed.</em> That “on average” is doing real work — we check next whether it’s stable across districts.</p>
+</section>
+<section id="predictive-citation-probability-by-district" class="level2">
+<h2 class="anchored" data-anchor-id="predictive-citation-probability-by-district">Predictive: Citation Probability by District</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb49"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb49-1"><a href="#cb49-1" aria-hidden="true" tabindex="-1"></a>test_predictions <span class="sc">|&gt;</span></span>
+<span id="cb49-2"><a href="#cb49-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">group_by</span>(district) <span class="sc">|&gt;</span></span>
+<span id="cb49-3"><a href="#cb49-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">summarize</span>(<span class="at">mean_predicted_prob =</span> <span class="fu">mean</span>(.pred_Yes), <span class="at">n =</span> <span class="fu">n</span>()) <span class="sc">|&gt;</span></span>
+<span id="cb49-4"><a href="#cb49-4" aria-hidden="true" tabindex="-1"></a>  <span class="fu">arrange</span>(<span class="fu">desc</span>(mean_predicted_prob))</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code># A tibble: 8 × 3
+  district mean_predicted_prob     n
+  &lt;fct&gt;                  &lt;dbl&gt; &lt;int&gt;
+1 7                      0.365 14612
+2 5                      0.306 13777
+3 3                      0.279 19334
+4 2                      0.266 12979
+5 6                      0.264 16458
+6 1                      0.257 12397
+7 8                      0.240 24211
+8 4                      0.225 11059</code></pre>
+</div>
+</div>
+<p>This is the analyst’s answer to “which districts should we expect the most citations from, given who’s being stopped there” — a purely predictive, across-row read of the actual data.</p>
+</section>
+<section id="causal-style-the-effect-of-district-itself" class="level2">
+<h2 class="anchored" data-anchor-id="causal-style-the-effect-of-district-itself">Causal-Style: The Effect of District Itself</h2>
+<p>Analogous to the governors exercise’s <code>partyRepublican</code> comparison (read against a reference level), we force every stop’s <code>district</code> to each possible value in turn, holding that stop’s actual sex, age, and hour fixed, and compare the resulting average predicted probability against a reference district (the one with the most stops).</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb51"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb51-1"><a href="#cb51-1" aria-hidden="true" tabindex="-1"></a>district_levels <span class="ot">&lt;-</span> <span class="fu">levels</span>(stops_train<span class="sc">$</span>district)</span>
+<span id="cb51-2"><a href="#cb51-2" aria-hidden="true" tabindex="-1"></a>reference_district <span class="ot">&lt;-</span> stops_train <span class="sc">|&gt;</span></span>
+<span id="cb51-3"><a href="#cb51-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">count</span>(district, <span class="at">sort =</span> <span class="cn">TRUE</span>) <span class="sc">|&gt;</span></span>
+<span id="cb51-4"><a href="#cb51-4" aria-hidden="true" tabindex="-1"></a>  <span class="fu">slice</span>(<span class="dv">1</span>) <span class="sc">|&gt;</span></span>
+<span id="cb51-5"><a href="#cb51-5" aria-hidden="true" tabindex="-1"></a>  <span class="fu">pull</span>(district) <span class="sc">|&gt;</span></span>
+<span id="cb51-6"><a href="#cb51-6" aria-hidden="true" tabindex="-1"></a>  <span class="fu">as.character</span>()</span>
+<span id="cb51-7"><a href="#cb51-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb51-8"><a href="#cb51-8" aria-hidden="true" tabindex="-1"></a>district_effects <span class="ot">&lt;-</span> <span class="fu">map_dfr</span>(district_levels, <span class="cf">function</span>(d) {</span>
+<span id="cb51-9"><a href="#cb51-9" aria-hidden="true" tabindex="-1"></a>  forced <span class="ot">&lt;-</span> test_predictions <span class="sc">|&gt;</span> <span class="fu">mutate</span>(<span class="at">district =</span> <span class="fu">factor</span>(d, <span class="at">levels =</span> district_levels))</span>
+<span id="cb51-10"><a href="#cb51-10" aria-hidden="true" tabindex="-1"></a>  pred_d <span class="ot">&lt;-</span> <span class="fu">predict</span>(stops_fit, <span class="at">new_data =</span> forced, <span class="at">type =</span> <span class="st">"prob"</span>)<span class="sc">$</span>.pred_Yes</span>
+<span id="cb51-11"><a href="#cb51-11" aria-hidden="true" tabindex="-1"></a>  <span class="fu">tibble</span>(<span class="at">district =</span> d, <span class="at">mean_forced_prob =</span> <span class="fu">mean</span>(pred_d))</span>
+<span id="cb51-12"><a href="#cb51-12" aria-hidden="true" tabindex="-1"></a>})</span>
+<span id="cb51-13"><a href="#cb51-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb51-14"><a href="#cb51-14" aria-hidden="true" tabindex="-1"></a>reference_prob <span class="ot">&lt;-</span> district_effects <span class="sc">|&gt;</span></span>
+<span id="cb51-15"><a href="#cb51-15" aria-hidden="true" tabindex="-1"></a>  <span class="fu">filter</span>(district <span class="sc">==</span> reference_district) <span class="sc">|&gt;</span></span>
+<span id="cb51-16"><a href="#cb51-16" aria-hidden="true" tabindex="-1"></a>  <span class="fu">pull</span>(mean_forced_prob)</span>
+<span id="cb51-17"><a href="#cb51-17" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb51-18"><a href="#cb51-18" aria-hidden="true" tabindex="-1"></a>district_effects <span class="ot">&lt;-</span> district_effects <span class="sc">|&gt;</span></span>
+<span id="cb51-19"><a href="#cb51-19" aria-hidden="true" tabindex="-1"></a>  <span class="fu">mutate</span>(<span class="at">effect_vs_reference =</span> mean_forced_prob <span class="sc">-</span> reference_prob) <span class="sc">|&gt;</span></span>
+<span id="cb51-20"><a href="#cb51-20" aria-hidden="true" tabindex="-1"></a>  <span class="fu">arrange</span>(<span class="fu">desc</span>(effect_vs_reference))</span>
+<span id="cb51-21"><a href="#cb51-21" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb51-22"><a href="#cb51-22" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Reference district:"</span>, reference_district, <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Reference district: 8 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb53"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb53-1"><a href="#cb53-1" aria-hidden="true" tabindex="-1"></a>district_effects</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code># A tibble: 8 × 3
+  district mean_forced_prob effect_vs_reference
+  &lt;chr&gt;               &lt;dbl&gt;               &lt;dbl&gt;
+1 7                   0.367             0.117  
+2 5                   0.291             0.0406 
+3 3                   0.279             0.0292 
+4 6                   0.268             0.0178 
+5 2                   0.265             0.0149 
+6 1                   0.256             0.00616
+7 8                   0.250             0      
+8 4                   0.221            -0.0295 </code></pre>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb55"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb55-1"><a href="#cb55-1" aria-hidden="true" tabindex="-1"></a>district_effects <span class="sc">|&gt;</span></span>
+<span id="cb55-2"><a href="#cb55-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">ggplot</span>(<span class="fu">aes</span>(<span class="at">x =</span> <span class="fu">fct_reorder</span>(district, effect_vs_reference), <span class="at">y =</span> effect_vs_reference)) <span class="sc">+</span></span>
+<span id="cb55-3"><a href="#cb55-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_col</span>(<span class="at">fill =</span> <span class="st">"mediumpurple"</span>) <span class="sc">+</span></span>
+<span id="cb55-4"><a href="#cb55-4" aria-hidden="true" tabindex="-1"></a>  <span class="fu">coord_flip</span>() <span class="sc">+</span></span>
+<span id="cb55-5"><a href="#cb55-5" aria-hidden="true" tabindex="-1"></a>  <span class="fu">labs</span>(</span>
+<span id="cb55-6"><a href="#cb55-6" aria-hidden="true" tabindex="-1"></a>    <span class="at">title =</span> <span class="fu">paste</span>(<span class="st">"Predicted Citation Probability by District, Relative to District"</span>, reference_district),</span>
+<span id="cb55-7"><a href="#cb55-7" aria-hidden="true" tabindex="-1"></a>    <span class="at">subtitle =</span> <span class="st">"Same stops (same sex/age/hour), district forced to each value in turn"</span>,</span>
+<span id="cb55-8"><a href="#cb55-8" aria-hidden="true" tabindex="-1"></a>    <span class="at">x =</span> <span class="cn">NULL</span>, <span class="at">y =</span> <span class="st">"Difference in predicted probability vs. reference district"</span></span>
+<span id="cb55-9"><a href="#cb55-9" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb55-10"><a href="#cb55-10" aria-hidden="true" tabindex="-1"></a>  <span class="fu">theme_minimal</span>()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div>
+<figure class="figure">
+<p><img src="morestops_files/figure-html/district-effect-plot-1.png" class="img-fluid figure-img" width="672"></p>
+</figure>
+</div>
+</div>
+</div>
+<p><strong>Interpretation:</strong> if the same set of stops — same drivers, same ages, same hours — had instead occurred in a different district, the model’s predicted citation probability would shift by the amount shown. As with the sex comparison, this is a <em>model output</em>, not a verified causal effect of geography — per Justice, district assignment is not random either.</p>
+</section>
+<section id="going-further-does-the-sex-effect-vary-by-district" class="level2">
+<h2 class="anchored" data-anchor-id="going-further-does-the-sex-effect-vary-by-district">Going Further: Does the Sex Effect Vary by District?</h2>
+<p>We now repeat the forced sex comparison separately within each district, instead of pooling across all of them, to check whether the overall <code>sex_effect</code> (-3.15 pct pts) is a stable pattern or an average masking district-level differences.</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb56"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb56-1"><a href="#cb56-1" aria-hidden="true" tabindex="-1"></a>sex_by_district <span class="ot">&lt;-</span> <span class="fu">map_dfr</span>(district_levels, <span class="cf">function</span>(d) {</span>
+<span id="cb56-2"><a href="#cb56-2" aria-hidden="true" tabindex="-1"></a>  district_rows <span class="ot">&lt;-</span> test_predictions <span class="sc">|&gt;</span> <span class="fu">filter</span>(district <span class="sc">==</span> d)</span>
+<span id="cb56-3"><a href="#cb56-3" aria-hidden="true" tabindex="-1"></a>  <span class="cf">if</span> (<span class="fu">nrow</span>(district_rows) <span class="sc">&lt;</span> <span class="dv">20</span>) <span class="fu">return</span>(<span class="cn">NULL</span>)</span>
+<span id="cb56-4"><a href="#cb56-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb56-5"><a href="#cb56-5" aria-hidden="true" tabindex="-1"></a>  forced_m <span class="ot">&lt;-</span> district_rows <span class="sc">|&gt;</span> <span class="fu">mutate</span>(<span class="at">subject_sex =</span> <span class="fu">factor</span>(<span class="st">"male"</span>, <span class="at">levels =</span> sex_levels))</span>
+<span id="cb56-6"><a href="#cb56-6" aria-hidden="true" tabindex="-1"></a>  forced_f <span class="ot">&lt;-</span> district_rows <span class="sc">|&gt;</span> <span class="fu">mutate</span>(<span class="at">subject_sex =</span> <span class="fu">factor</span>(<span class="st">"female"</span>, <span class="at">levels =</span> sex_levels))</span>
+<span id="cb56-7"><a href="#cb56-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb56-8"><a href="#cb56-8" aria-hidden="true" tabindex="-1"></a>  p_m <span class="ot">&lt;-</span> <span class="fu">predict</span>(stops_fit, <span class="at">new_data =</span> forced_m, <span class="at">type =</span> <span class="st">"prob"</span>)<span class="sc">$</span>.pred_Yes</span>
+<span id="cb56-9"><a href="#cb56-9" aria-hidden="true" tabindex="-1"></a>  p_f <span class="ot">&lt;-</span> <span class="fu">predict</span>(stops_fit, <span class="at">new_data =</span> forced_f, <span class="at">type =</span> <span class="st">"prob"</span>)<span class="sc">$</span>.pred_Yes</span>
+<span id="cb56-10"><a href="#cb56-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb56-11"><a href="#cb56-11" aria-hidden="true" tabindex="-1"></a>  <span class="fu">tibble</span>(<span class="at">district =</span> d, <span class="at">n =</span> <span class="fu">nrow</span>(district_rows), <span class="at">district_sex_effect =</span> <span class="fu">mean</span>(p_m <span class="sc">-</span> p_f))</span>
+<span id="cb56-12"><a href="#cb56-12" aria-hidden="true" tabindex="-1"></a>})</span>
+<span id="cb56-13"><a href="#cb56-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb56-14"><a href="#cb56-14" aria-hidden="true" tabindex="-1"></a>sex_by_district <span class="sc">|&gt;</span> <span class="fu">arrange</span>(<span class="fu">desc</span>(district_sex_effect))</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code># A tibble: 8 × 3
+  district     n district_sex_effect
+  &lt;chr&gt;    &lt;int&gt;               &lt;dbl&gt;
+1 8        24211             -0.0154
+2 1        12397             -0.0235
+3 6        16458             -0.0253
+4 4        11059             -0.0277
+5 2        12979             -0.0341
+6 3        19334             -0.0401
+7 7        14612             -0.0459
+8 5        13777             -0.0479</code></pre>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb58"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb58-1"><a href="#cb58-1" aria-hidden="true" tabindex="-1"></a>sex_by_district <span class="sc">|&gt;</span></span>
+<span id="cb58-2"><a href="#cb58-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">ggplot</span>(<span class="fu">aes</span>(<span class="at">x =</span> <span class="fu">fct_reorder</span>(district, district_sex_effect), <span class="at">y =</span> district_sex_effect)) <span class="sc">+</span></span>
+<span id="cb58-3"><a href="#cb58-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_col</span>(<span class="fu">aes</span>(<span class="at">fill =</span> district_sex_effect <span class="sc">&gt;</span> <span class="dv">0</span>)) <span class="sc">+</span></span>
+<span id="cb58-4"><a href="#cb58-4" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_hline</span>(<span class="at">yintercept =</span> sex_effect, <span class="at">linetype =</span> <span class="st">"dashed"</span>, <span class="at">color =</span> <span class="st">"black"</span>) <span class="sc">+</span></span>
+<span id="cb58-5"><a href="#cb58-5" aria-hidden="true" tabindex="-1"></a>  <span class="fu">coord_flip</span>() <span class="sc">+</span></span>
+<span id="cb58-6"><a href="#cb58-6" aria-hidden="true" tabindex="-1"></a>  <span class="fu">scale_fill_manual</span>(<span class="at">values =</span> <span class="fu">c</span>(<span class="st">"firebrick"</span>, <span class="st">"steelblue"</span>), <span class="at">guide =</span> <span class="st">"none"</span>) <span class="sc">+</span></span>
+<span id="cb58-7"><a href="#cb58-7" aria-hidden="true" tabindex="-1"></a>  <span class="fu">labs</span>(</span>
+<span id="cb58-8"><a href="#cb58-8" aria-hidden="true" tabindex="-1"></a>    <span class="at">title =</span> <span class="st">"Forced Sex Effect on Citation Probability, by District"</span>,</span>
+<span id="cb58-9"><a href="#cb58-9" aria-hidden="true" tabindex="-1"></a>    <span class="at">subtitle =</span> <span class="st">"Dashed line marks the overall pooled sex_effect for comparison"</span>,</span>
+<span id="cb58-10"><a href="#cb58-10" aria-hidden="true" tabindex="-1"></a>    <span class="at">x =</span> <span class="cn">NULL</span>, <span class="at">y =</span> <span class="st">"Male - Female (predicted probability difference)"</span></span>
+<span id="cb58-11"><a href="#cb58-11" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb58-12"><a href="#cb58-12" aria-hidden="true" tabindex="-1"></a>  <span class="fu">theme_minimal</span>()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div>
+<figure class="figure">
+<p><img src="morestops_files/figure-html/sex-by-district-plot-1.png" class="img-fluid figure-img" width="672"></p>
+</figure>
+</div>
+</div>
+</div>
+<p><strong>What does this show?</strong> If every district’s bar sits close to the dashed pooled-average line, the single <code>sex_effect</code> number is a reasonable summary everywhere. If some districts show a much larger gap than others — or the sign flips in any district — the pooled average is hiding real local variation, the same way a single number would have hidden opposing age/hour patterns. Read any individual district’s bar cautiously if its <code>n</code> is small; a handful of stops can produce a noisy-looking local estimate with no reliable signal behind it.</p>
+</section>
+<section id="visualization" class="level2">
+<h2 class="anchored" data-anchor-id="visualization">Visualization</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb59"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb59-1"><a href="#cb59-1" aria-hidden="true" tabindex="-1"></a>sex_by_age <span class="ot">&lt;-</span> test_predictions <span class="sc">|&gt;</span></span>
+<span id="cb59-2"><a href="#cb59-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">mutate</span>(<span class="at">age_bin =</span> <span class="fu">round</span>(subject_age <span class="sc">/</span> <span class="dv">5</span>) <span class="sc">*</span> <span class="dv">5</span>) <span class="sc">|&gt;</span></span>
+<span id="cb59-3"><a href="#cb59-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">group_by</span>(subject_sex, age_bin) <span class="sc">|&gt;</span></span>
+<span id="cb59-4"><a href="#cb59-4" aria-hidden="true" tabindex="-1"></a>  <span class="fu">summarize</span>(<span class="at">mean_pred =</span> <span class="fu">mean</span>(.pred_Yes), <span class="at">n =</span> <span class="fu">n</span>(), <span class="at">.groups =</span> <span class="st">"drop"</span>) <span class="sc">|&gt;</span></span>
+<span id="cb59-5"><a href="#cb59-5" aria-hidden="true" tabindex="-1"></a>  <span class="fu">filter</span>(n <span class="sc">&gt;</span> <span class="dv">30</span>)</span>
+<span id="cb59-6"><a href="#cb59-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb59-7"><a href="#cb59-7" aria-hidden="true" tabindex="-1"></a>sex_by_age <span class="sc">|&gt;</span></span>
+<span id="cb59-8"><a href="#cb59-8" aria-hidden="true" tabindex="-1"></a>  <span class="fu">ggplot</span>(<span class="fu">aes</span>(<span class="at">x =</span> age_bin, <span class="at">y =</span> mean_pred, <span class="at">color =</span> subject_sex)) <span class="sc">+</span></span>
+<span id="cb59-9"><a href="#cb59-9" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_line</span>(<span class="at">linewidth =</span> <span class="dv">1</span>) <span class="sc">+</span></span>
+<span id="cb59-10"><a href="#cb59-10" aria-hidden="true" tabindex="-1"></a>  <span class="fu">labs</span>(</span>
+<span id="cb59-11"><a href="#cb59-11" aria-hidden="true" tabindex="-1"></a>    <span class="at">title =</span> <span class="st">"Predicted Citation Probability by Age, Split by Sex"</span>,</span>
+<span id="cb59-12"><a href="#cb59-12" aria-hidden="true" tabindex="-1"></a>    <span class="at">subtitle =</span> <span class="st">"If the lines run roughly parallel, the model finds a fairly constant sex gap across ages"</span>,</span>
+<span id="cb59-13"><a href="#cb59-13" aria-hidden="true" tabindex="-1"></a>    <span class="at">x =</span> <span class="st">"Age (binned)"</span>, <span class="at">y =</span> <span class="st">"Predicted Citation Probability"</span>, <span class="at">color =</span> <span class="st">"Sex"</span></span>
+<span id="cb59-14"><a href="#cb59-14" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb59-15"><a href="#cb59-15" aria-hidden="true" tabindex="-1"></a>  <span class="fu">theme_minimal</span>()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div>
+<figure class="figure">
+<p><img src="morestops_files/figure-html/viz-sex-age-1.png" class="img-fluid figure-img" width="672"></p>
+</figure>
+</div>
+</div>
+</div>
+</section>
+<section id="interpretation" class="level2">
+<h2 class="anchored" data-anchor-id="interpretation">Interpretation</h2>
+<p><strong>Analyst (predictive):</strong> for volume planning, use <span class="math inline">\(\sum P(\text{Yes})\)</span> overall or filtered to a specific district — 3.42453^{4} expected citations against 34212 actual in our test set. District-level predicted probabilities (the table above) tell the analyst where citation volume concentrates, given who is actually being stopped where.</p>
+<p><strong>Researcher (causal-style):</strong> the pooled <code>sex_effect</code> (-3.15 pct pts) and the district-level breakdown above are both what the model outputs when covariates are forced to change while holding the rest fixed — neither is a causal effect in the sense Barfort et al.&nbsp;could claim for winning a close election, since no design here makes sex or district as-if random. They are the honest model-based comparisons available, and the district breakdown specifically shows whether “women get more citations on average” is a citywide pattern or concentrated in particular districts.</p>
+</section>
+</section>
+<section id="humility" class="level1">
+<h1>Humility</h1>
+<p>Additional quantities either person might want: the full predicted distribution (not just the mean or sum) for a specific stop profile; and the district-level sex effect broken down further by hour bracket, to see if the pattern found above is itself stable across time of day.</p>
+<p>Reasons these estimates are a poor answer to the causal questions:</p>
+<ol type="1">
+<li><strong>No natural experiment exists for sex or district.</strong> Close elections gave Barfort et al.&nbsp;a defensible as-if-random comparison; nothing plays that role for either variable here.</li>
+<li><strong>Selection into the stopped population.</strong> Our whole dataset already conditions on a stop having occurred. If who gets stopped, and where, depends on sex, everything downstream inherits that selection bias.</li>
+<li><strong>No design-based confidence interval</strong>, at the pooled, district, or sex-by-district level. Small <code>n</code> per district cell (see the <code>sex_by_district</code> table) makes some of these local estimates noisy; without a proper interval, “different from the pooled average” and “noise” can look identical.</li>
+<li><strong>District is a proxy, not an explanation.</strong> A large district effect doesn’t tell us <em>why</em> — patrol allocation, neighborhood demographics, and local enforcement culture are all plausible and entangled explanations we cannot separate with these four covariates.</li>
+</ol>
+<p>The predictive side of this analysis stands on its own; the causal side, now broken out by district as well as pooled, is a demonstration of <em>why</em> the same demonstration would need a much stronger design — exactly the gap close elections closed for Barfort et al., and that we have no equivalent tool for here.</p>
+</section>
+
+</main>
+<!-- /main column -->
+<script id="quarto-html-after-body" type="application/javascript">
+  window.document.addEventListener("DOMContentLoaded", function (event) {
+    const icon = "";
+    const anchorJS = new window.AnchorJS();
+    anchorJS.options = {
+      placement: 'right',
+      icon: icon
+    };
+    anchorJS.add('.anchored');
+    const isCodeAnnotation = (el) => {
+      for (const clz of el.classList) {
+        if (clz.startsWith('code-annotation-')) {                     
+          return true;
+        }
+      }
+      return false;
+    }
+    const onCopySuccess = function(e) {
+      // button target
+      const button = e.trigger;
+      // don't keep focus
+      button.blur();
+      // flash "checked"
+      button.classList.add('code-copy-button-checked');
+      var currentTitle = button.getAttribute("title");
+      button.setAttribute("title", "Copied!");
+      let tooltip;
+      if (window.bootstrap) {
+        button.setAttribute("data-bs-toggle", "tooltip");
+        button.setAttribute("data-bs-placement", "left");
+        button.setAttribute("data-bs-title", "Copied!");
+        tooltip = new bootstrap.Tooltip(button, 
+          { trigger: "manual", 
+            customClass: "code-copy-button-tooltip",
+            offset: [0, -8]});
+        tooltip.show();    
+      }
+      setTimeout(function() {
+        if (tooltip) {
+          tooltip.hide();
+          button.removeAttribute("data-bs-title");
+          button.removeAttribute("data-bs-toggle");
+          button.removeAttribute("data-bs-placement");
+        }
+        button.setAttribute("title", currentTitle);
+        button.classList.remove('code-copy-button-checked');
+      }, 1000);
+      // clear code selection
+      e.clearSelection();
+    }
+    const getTextToCopy = function(trigger) {
+      const outerScaffold = trigger.parentElement.cloneNode(true);
+      const codeEl = outerScaffold.querySelector('code');
+      for (const childEl of codeEl.children) {
+        if (isCodeAnnotation(childEl)) {
+          childEl.remove();
+        }
+      }
+      return codeEl.innerText;
+    }
+    const clipboard = new window.ClipboardJS('.code-copy-button:not([data-in-quarto-modal])', {
+      text: getTextToCopy
+    });
+    clipboard.on('success', onCopySuccess);
+    if (window.document.getElementById('quarto-embedded-source-code-modal')) {
+      const clipboardModal = new window.ClipboardJS('.code-copy-button[data-in-quarto-modal]', {
+        text: getTextToCopy,
+        container: window.document.getElementById('quarto-embedded-source-code-modal')
+      });
+      clipboardModal.on('success', onCopySuccess);
+    }
+      var localhostRegex = new RegExp(/^(?:http|https):\/\/localhost\:?[0-9]*\//);
+      var mailtoRegex = new RegExp(/^mailto:/);
+        var filterRegex = new RegExp('/' + window.location.host + '/');
+      var isInternal = (href) => {
+          return filterRegex.test(href) || localhostRegex.test(href) || mailtoRegex.test(href);
+      }
+      // Inspect non-navigation links and adorn them if external
+     var links = window.document.querySelectorAll('a[href]:not(.nav-link):not(.navbar-brand):not(.toc-action):not(.sidebar-link):not(.sidebar-item-toggle):not(.pagination-link):not(.no-external):not([aria-hidden]):not(.dropdown-item):not(.quarto-navigation-tool):not(.about-link)');
+      for (var i=0; i<links.length; i++) {
+        const link = links[i];
+        if (!isInternal(link.href)) {
+          // undo the damage that might have been done by quarto-nav.js in the case of
+          // links that we want to consider external
+          if (link.dataset.originalHref !== undefined) {
+            link.href = link.dataset.originalHref;
+          }
+        }
+      }
+    function tippyHover(el, contentFn, onTriggerFn, onUntriggerFn) {
+      const config = {
+        allowHTML: true,
+        maxWidth: 500,
+        delay: 100,
+        arrow: false,
+        appendTo: function(el) {
+            return el.parentElement;
+        },
+        interactive: true,
+        interactiveBorder: 10,
+        theme: 'quarto',
+        placement: 'bottom-start',
+      };
+      if (contentFn) {
+        config.content = contentFn;
+      }
+      if (onTriggerFn) {
+        config.onTrigger = onTriggerFn;
+      }
+      if (onUntriggerFn) {
+        config.onUntrigger = onUntriggerFn;
+      }
+      window.tippy(el, config); 
+    }
+    const noterefs = window.document.querySelectorAll('a[role="doc-noteref"]');
+    for (var i=0; i<noterefs.length; i++) {
+      const ref = noterefs[i];
+      tippyHover(ref, function() {
+        // use id or data attribute instead here
+        let href = ref.getAttribute('data-footnote-href') || ref.getAttribute('href');
+        try { href = new URL(href).hash; } catch {}
+        const id = href.replace(/^#\/?/, "");
+        const note = window.document.getElementById(id);
+        if (note) {
+          return note.innerHTML;
+        } else {
+          return "";
+        }
+      });
+    }
+    const xrefs = window.document.querySelectorAll('a.quarto-xref');
+    const processXRef = (id, note) => {
+      // Strip column container classes
+      const stripColumnClz = (el) => {
+        el.classList.remove("page-full", "page-columns");
+        if (el.children) {
+          for (const child of el.children) {
+            stripColumnClz(child);
+          }
+        }
+      }
+      stripColumnClz(note)
+      if (id === null || id.startsWith('sec-')) {
+        // Special case sections, only their first couple elements
+        const container = document.createElement("div");
+        if (note.children && note.children.length > 2) {
+          container.appendChild(note.children[0].cloneNode(true));
+          for (let i = 1; i < note.children.length; i++) {
+            const child = note.children[i];
+            if (child.tagName === "P" && child.innerText === "") {
+              continue;
+            } else {
+              container.appendChild(child.cloneNode(true));
+              break;
+            }
+          }
+          if (window.Quarto?.typesetMath) {
+            window.Quarto.typesetMath(container);
+          }
+          return container.innerHTML
+        } else {
+          if (window.Quarto?.typesetMath) {
+            window.Quarto.typesetMath(note);
+          }
+          return note.innerHTML;
+        }
+      } else {
+        // Remove any anchor links if they are present
+        const anchorLink = note.querySelector('a.anchorjs-link');
+        if (anchorLink) {
+          anchorLink.remove();
+        }
+        if (window.Quarto?.typesetMath) {
+          window.Quarto.typesetMath(note);
+        }
+        if (note.classList.contains("callout")) {
+          return note.outerHTML;
+        } else {
+          return note.innerHTML;
+        }
+      }
+    }
+    for (var i=0; i<xrefs.length; i++) {
+      const xref = xrefs[i];
+      tippyHover(xref, undefined, function(instance) {
+        instance.disable();
+        let url = xref.getAttribute('href');
+        let hash = undefined; 
+        if (url.startsWith('#')) {
+          hash = url;
+        } else {
+          try { hash = new URL(url).hash; } catch {}
+        }
+        if (hash) {
+          const id = hash.replace(/^#\/?/, "");
+          const note = window.document.getElementById(id);
+          if (note !== null) {
+            try {
+              const html = processXRef(id, note.cloneNode(true));
+              instance.setContent(html);
+            } finally {
+              instance.enable();
+              instance.show();
+            }
+          } else {
+            // See if we can fetch this
+            fetch(url.split('#')[0])
+            .then(res => res.text())
+            .then(html => {
+              const parser = new DOMParser();
+              const htmlDoc = parser.parseFromString(html, "text/html");
+              const note = htmlDoc.getElementById(id);
+              if (note !== null) {
+                const html = processXRef(id, note);
+                instance.setContent(html);
+              } 
+            }).finally(() => {
+              instance.enable();
+              instance.show();
+            });
+          }
+        } else {
+          // See if we can fetch a full url (with no hash to target)
+          // This is a special case and we should probably do some content thinning / targeting
+          fetch(url)
+          .then(res => res.text())
+          .then(html => {
+            const parser = new DOMParser();
+            const htmlDoc = parser.parseFromString(html, "text/html");
+            const note = htmlDoc.querySelector('main.content');
+            if (note !== null) {
+              // This should only happen for chapter cross references
+              // (since there is no id in the URL)
+              // remove the first header
+              if (note.children.length > 0 && note.children[0].tagName === "HEADER") {
+                note.children[0].remove();
+              }
+              const html = processXRef(null, note);
+              instance.setContent(html);
+            } 
+          }).finally(() => {
+            instance.enable();
+            instance.show();
+          });
+        }
+      }, function(instance) {
+      });
+    }
+        let selectedAnnoteEl;
+        const selectorForAnnotation = ( cell, annotation) => {
+          let cellAttr = 'data-code-cell="' + cell + '"';
+          let lineAttr = 'data-code-annotation="' +  annotation + '"';
+          const selector = 'span[' + cellAttr + '][' + lineAttr + ']';
+          return selector;
+        }
+        const selectCodeLines = (annoteEl) => {
+          const doc = window.document;
+          const targetCell = annoteEl.getAttribute("data-target-cell");
+          const targetAnnotation = annoteEl.getAttribute("data-target-annotation");
+          const annoteSpan = window.document.querySelector(selectorForAnnotation(targetCell, targetAnnotation));
+          const lines = annoteSpan.getAttribute("data-code-lines").split(",");
+          const lineIds = lines.map((line) => {
+            return targetCell + "-" + line;
+          })
+          let top = null;
+          let height = null;
+          let parent = null;
+          if (lineIds.length > 0) {
+              //compute the position of the single el (top and bottom and make a div)
+              const el = window.document.getElementById(lineIds[0]);
+              top = el.offsetTop;
+              height = el.offsetHeight;
+              parent = el.parentElement.parentElement;
+            if (lineIds.length > 1) {
+              const lastEl = window.document.getElementById(lineIds[lineIds.length - 1]);
+              const bottom = lastEl.offsetTop + lastEl.offsetHeight;
+              height = bottom - top;
+            }
+            if (top !== null && height !== null && parent !== null) {
+              // cook up a div (if necessary) and position it 
+              let div = window.document.getElementById("code-annotation-line-highlight");
+              if (div === null) {
+                div = window.document.createElement("div");
+                div.setAttribute("id", "code-annotation-line-highlight");
+                div.style.position = 'absolute';
+                parent.appendChild(div);
+              }
+              div.style.top = top - 2 + "px";
+              div.style.height = height + 4 + "px";
+              div.style.left = 0;
+              let gutterDiv = window.document.getElementById("code-annotation-line-highlight-gutter");
+              if (gutterDiv === null) {
+                gutterDiv = window.document.createElement("div");
+                gutterDiv.setAttribute("id", "code-annotation-line-highlight-gutter");
+                gutterDiv.style.position = 'absolute';
+                const codeCell = window.document.getElementById(targetCell);
+                const gutter = codeCell.querySelector('.code-annotation-gutter');
+                gutter.appendChild(gutterDiv);
+              }
+              gutterDiv.style.top = top - 2 + "px";
+              gutterDiv.style.height = height + 4 + "px";
+            }
+            selectedAnnoteEl = annoteEl;
+          }
+        };
+        const unselectCodeLines = () => {
+          const elementsIds = ["code-annotation-line-highlight", "code-annotation-line-highlight-gutter"];
+          elementsIds.forEach((elId) => {
+            const div = window.document.getElementById(elId);
+            if (div) {
+              div.remove();
+            }
+          });
+          selectedAnnoteEl = undefined;
+        };
+          // Handle positioning of the toggle
+      window.addEventListener(
+        "resize",
+        throttle(() => {
+          elRect = undefined;
+          if (selectedAnnoteEl) {
+            selectCodeLines(selectedAnnoteEl);
+          }
+        }, 10)
+      );
+      function throttle(fn, ms) {
+      let throttle = false;
+      let timer;
+        return (...args) => {
+          if(!throttle) { // first call gets through
+              fn.apply(this, args);
+              throttle = true;
+          } else { // all the others get throttled
+              if(timer) clearTimeout(timer); // cancel #2
+              timer = setTimeout(() => {
+                fn.apply(this, args);
+                timer = throttle = false;
+              }, ms);
+          }
+        };
+      }
+        // Attach click handler to the DT
+        const annoteDls = window.document.querySelectorAll('dt[data-target-cell]');
+        for (const annoteDlNode of annoteDls) {
+          annoteDlNode.addEventListener('click', (event) => {
+            const clickedEl = event.target;
+            if (clickedEl !== selectedAnnoteEl) {
+              unselectCodeLines();
+              const activeEl = window.document.querySelector('dt[data-target-cell].code-annotation-active');
+              if (activeEl) {
+                activeEl.classList.remove('code-annotation-active');
+              }
+              selectCodeLines(clickedEl);
+              clickedEl.classList.add('code-annotation-active');
+            } else {
+              // Unselect the line
+              unselectCodeLines();
+              clickedEl.classList.remove('code-annotation-active');
+            }
+          });
+        }
+    const findCites = (el) => {
+      const parentEl = el.parentElement;
+      if (parentEl) {
+        const cites = parentEl.dataset.cites;
+        if (cites) {
+          return {
+            el,
+            cites: cites.split(' ')
+          };
+        } else {
+          return findCites(el.parentElement)
+        }
+      } else {
+        return undefined;
+      }
+    };
+    var bibliorefs = window.document.querySelectorAll('a[role="doc-biblioref"]');
+    for (var i=0; i<bibliorefs.length; i++) {
+      const ref = bibliorefs[i];
+      const citeInfo = findCites(ref);
+      if (citeInfo) {
+        tippyHover(citeInfo.el, function() {
+          var popup = window.document.createElement('div');
+          citeInfo.cites.forEach(function(cite) {
+            var citeDiv = window.document.createElement('div');
+            citeDiv.classList.add('hanging-indent');
+            citeDiv.classList.add('csl-entry');
+            var biblioDiv = window.document.getElementById('ref-' + cite);
+            if (biblioDiv) {
+              citeDiv.innerHTML = biblioDiv.innerHTML;
+            }
+            popup.appendChild(citeDiv);
+          });
+          return popup.innerHTML;
+        });
+      }
+    }
+  });
+  </script>
+</div> <!-- /content -->
+
+
+
+
+</body></html>
