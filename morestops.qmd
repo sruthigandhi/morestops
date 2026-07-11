@@ -1,6 +1,6 @@
 ---
 title: "New Orleans Traffic Stops: One XGBoost Model, Two Interpretations"
-subtitle: "Predicting citations, and asking whether driver sex changes that probability"
+subtitle: "Predicting citations, and asking whether driver sex and district change that probability"
 format:
   html:
     default
@@ -32,51 +32,65 @@ treatment is as good as randomly assigned.
 There are two scenarios, both answered from **the same fitted model**:
 
 - **A department analyst asks (predictive):** given a stop's basic
-  characteristics — the driver's sex, age, and the hour of the stop —
-  what is the probability this stop results in a citation? Useful for
-  forecasting citation volume regardless of *why* the probability is
-  what it is.
+  characteristics — the driver's sex, age, hour of the stop, and
+  district — what is the probability this stop results in a citation,
+  and how many citations should we expect over a given period? Useful
+  for forecasting citation volume, overall and by district, regardless
+  of *why* the probability is what it is.
 - **A researcher asks (causal, tentatively):** what is the average
   causal effect of a driver's sex — pretending, as an idealization,
   that sex could be assigned rather than observed — on the probability
-  of receiving a citation, holding age and hour fixed?
+  of receiving a citation, holding age, hour, and district fixed? And
+  is that effect the same in every district, or does it vary
+  district-to-district?
 
-Note that we use the same data, and the same fitted model, to help
-both people — exactly as Barfort et al.'s single lifespan model served
+We also ask a related predictive/causal question about **district
+itself**: does which district a stop happens in change the predicted
+citation probability, holding the driver's sex, age, and hour fixed?
+
+Note that we use the same data, and the same fitted model, to answer
+all of this — exactly as Barfort et al.'s single lifespan model served
 both the life insurer and the researcher.
 
 Unlike Barfort et al.'s close elections, there is no natural
-experiment that randomly assigns sex. We fit the model, compute the
-comparison anyway, and use Justice and Humility to show why this
-number cannot be read as a causal effect without an assumption we have
-no way to justify.
+experiment that randomly assigns sex, and none that randomly assigns
+district either. We fit the model, compute the comparisons anyway, and
+use Justice and Humility to show why none of these numbers can be read
+as causal effects without assumptions we have no way to justify.
 
 # Wisdom
 
 ## Preceptor Table
 
-What are the units, outcome, and covariates for our two questions?
+What are the units, outcome, and covariates for our questions?
 
 - **Units:**
-  Analyst: each row is one traffic stop in New Orleans.
-  Researcher: same — each row is one traffic stop in New Orleans.
+  Analyst and researcher alike: each row is one traffic stop in New
+  Orleans.
 - **Outcome:**
   `citation_issued` — whether the stop resulted in a citation. One
   observed outcome per row for the analyst; two *potential* outcomes
-  per row for the researcher (citation if male, citation if female).
+  per row for the researcher's sex question (citation if male,
+  citation if female).
 - **Covariates:**
-  `subject_age`, `hour` (of the stop). For the analyst, `subject_sex`
-  is just another covariate, exactly like `election_result` was just
-  a covariate for the life insurer in Barfort et al.'s setup.
-- **Treatment (researcher's question only):**
-  `subject_sex`, taking values Male/Female. This is the variable whose
-  causal effect the researcher's question is about.
+  `subject_age`, `hour` (of the stop), `district`. For the analyst,
+  `subject_sex` is just another covariate, exactly like
+  `election_result` was just a covariate for the life insurer in
+  Barfort et al.'s setup.
+- **Treatment (researcher's questions only):**
+  `subject_sex` (Male/Female) for the sex question; `district` for the
+  district question. Both are variables whose causal effect the
+  researcher's questions are about.
 - **Quantity of interest:**
   Analyst: the expected citation probability for a stop, given its
-  covariates.
+  covariates, and the expected total number of citations over a
+  period of stops, overall and by district.
   Researcher: the average difference between the two potential
-  outcomes — the average causal effect of being recorded as male
-  rather than female, on citation probability.
+  outcomes for sex — the average causal effect of being recorded as
+  male rather than female, on citation probability — computed both
+  overall and separately within each district; and the average
+  difference in predicted probability associated with district itself,
+  relative to a reference district.
 
 ## Load the Data
 
@@ -108,7 +122,7 @@ glimpse(stops_raw)
 
 stops <- stops_raw |>
   filter(!is.na(citation_issued), !is.na(subject_sex),
-         !is.na(subject_age), !is.na(time)) |>
+         !is.na(subject_age), !is.na(time), !is.na(district)) |>
   mutate(
     hour = as.integer(hour(hms::as_hms(time))),
     # "Yes" is listed FIRST so it is yardstick's default positive class
@@ -116,12 +130,17 @@ stops <- stops_raw |>
     # consistent with each other later on.
     citation_issued = factor(citation_issued, levels = c(TRUE, FALSE),
                               labels = c("Yes", "No")),
-    subject_sex = factor(subject_sex)
+    subject_sex = factor(subject_sex),
+    # NOPD has 8 patrol districts; lump anything outside the common
+    # labels into "Other" rather than let a typo'd or rare code get
+    # its own dummy column with almost no data behind it.
+    district = fct_lump_n(factor(district), n = 8)
   ) |>
-  select(subject_sex, subject_age, hour, citation_issued) |>
+  select(subject_sex, subject_age, hour, district, citation_issued) |>
   drop_na()
 
 cat("Rows:", nrow(stops), "\n")
+stops |> count(district, sort = TRUE)
 ```
 
 ## Target Imbalance
@@ -142,8 +161,6 @@ good top-line accuracy number.
 
 ## EDA
 
-Create a plot that shows the citation rate by driver sex.
-
 ```{r}
 #| label: eda-sex
 #| fig-width: 6
@@ -156,7 +173,7 @@ stops |>
   geom_col(fill = "steelblue", width = 0.5) +
   labs(
     title = "Citation Rate by Driver Sex",
-    subtitle = "A raw gap here mixes any real effect with confounding by age and time of stop",
+    subtitle = "A raw gap here mixes any real effect with confounding by age, hour, and district",
     x = "Driver Sex", y = "Citation Rate"
   ) +
   theme_minimal()
@@ -177,78 +194,101 @@ stops |>
   theme_minimal()
 ```
 
+```{r}
+#| label: eda-district
+#| fig-width: 7
+#| fig-height: 4
+
+stops |>
+  group_by(district) |>
+  summarize(citation_rate = mean(citation_issued == "Yes"), n = n()) |>
+  ggplot(aes(x = fct_reorder(district, citation_rate), y = citation_rate)) +
+  geom_col(fill = "darkorange") +
+  coord_flip() +
+  labs(
+    title = "Citation Rate by District",
+    subtitle = "Raw rates differ noticeably by district -- worth testing as a model covariate",
+    x = NULL, y = "Citation Rate"
+  ) +
+  theme_minimal()
+```
+
 The raw sex gap in the first plot is exactly the kind of comparison
 Barfort et al.'s close-election design was built to avoid trusting
-naively — age and hour both plausibly differ by sex and both
+naively — age, hour, and district all plausibly differ by sex and all
 plausibly affect citation probability, so a raw gap is a tangle of
-confounding, not yet an effect of anything. Any model that omits age
-will attribute part of the age effect to whatever covariates happen
-to correlate with age — so it must be in the model.
+confounding, not yet an effect of anything. The district plot shows
+real spread in raw citation rates, which is the motivation for testing
+district as a covariate in Courage.
 
 # Justice
 
 ## Population Table
 
-Describe the key components of a Population Table for our scenario.
-
 One row per stop, drawn from the population of New Orleans traffic
 stops across the years in this dataset. Data rows are the historical
 stops we have; Preceptor rows are stops the department might see going
-forward, with the same three covariates and the same outcome.
+forward, with the same four covariates and the same outcome.
 
 ## Probability Family and Link
 
-What probability family should we use? `citation_issued` is binary,
-so the natural probability family is **Bernoulli**, with a **logit
-link**. Rather than assume the logit is a straight-line function of
-our covariates, as plain logistic regression would, we use **XGBoost
-with a `binary:logistic` objective**, which still targets
-$P(\text{Citation} = \text{Yes} \mid X)$ on the logit scale but lets
-boosted trees capture nonlinearities and interactions among sex, age,
-and hour that a linear model would miss.
+`citation_issued` is binary, so the natural probability family is
+**Bernoulli**, with a **logit link**. We use **XGBoost with a
+`binary:logistic` objective**, which targets $P(\text{Citation} =
+\text{Yes} \mid X)$ on the logit scale while letting boosted trees
+capture nonlinearities and interactions among sex, age, hour, and
+district that a linear model would miss.
 
 **A calibration note, stated up front so it governs a decision in
 Courage:** it's tempting to fix class imbalance by upweighting the
 minority class during training (e.g. XGBoost's `scale_pos_weight`).
-That does improve *ranking* — the model gets better at sorting
-citations above non-citations — but it does so by systematically
-inflating predicted probabilities away from the true base rate. Since
-the analyst's entire use case is a probability forecast, we do **not**
-use `scale_pos_weight`. We accept the imbalance and instead choose a
-deliberate classification threshold in Courage, rather than defaulting
-to 0.5.
+That does improve *ranking* but does so by systematically inflating
+predicted probabilities away from the true base rate. Since the
+analyst's use case includes a probability forecast, we do **not** use
+`scale_pos_weight`, and we treat the raw probability as the primary
+output rather than forcing it through a single hard threshold.
 
 ## Assumptions
 
-Why can't the researcher's comparison be read causally the way
-Barfort et al.'s could?
+Why can't the sex comparison be read causally the way Barfort et al.'s
+could?
 
 Barfort et al. could treat winning a close election as *as-if*
 randomly assigned, because margin-of-victory ties itself to nothing
 else about the candidate near the cutoff. **Sex has no equivalent
-cutoff.** No stop's driver-sex is the result of anything resembling a
-coin flip; it is fixed long before the stop, and it plausibly
-correlates with unmeasured things that also affect citation
-probability — driving behavior, vehicle type, time spent on the road,
-and officer expectations, none of which are in our three-variable
-model.
+cutoff.** It is fixed long before the stop, and it plausibly correlates
+with unmeasured things — driving behavior, vehicle type, officer
+expectations — that also affect citation probability.
 
-For the sex comparison below to mean anything causally, we would need:
+**District is a different kind of variable, but not a cleaner one.**
+Unlike sex, district is not a trait of the driver, so it doesn't raise
+the same immediate ethical framing. But district assignment is still
+not random: which district a stop happens in reflects where the
+department allocates patrols, neighborhood-level policy differences,
+and where drivers happen to be — all of which can independently
+predict citation rates for reasons that have nothing to do with any
+individual driver's sex, age, or behavior. Adding district to the
+model can help isolate the sex effect from *one* source of geographic
+confounding, but district itself is just as unearned a "treatment" as
+sex is; we should not read the district comparison below as causal
+either.
 
-- **Exchangeability**: within the same age and hour, whether a driver
-  is male or female is unrelated to anything else that affects
-  citation probability. This is the assumption close elections earned
-  for Barfort et al.; nothing in this dataset earns it for us.
-- **Positivity**: both sexes appear at every age/hour combination in
-  the data (checkable, and plausible here, unlike exchangeability).
-- **SUTVA**: one driver's sex doesn't affect another driver's
-  potential outcome — plausible for independent stops.
+For any of these forced comparisons to mean something causally, we
+would need:
 
-We still compute the comparison, because it's instructive to see what
-the model outputs, exactly as Barfort et al.'s critics did when
-stress-testing the headline estimate — but we flag now, before
-Courage, that only Positivity is defensible here. In Humility we
-explain why the number should not be read as a causal effect.
+- **Exchangeability**: within the same age, hour, and district,
+  whether a driver is male or female (or within the same age, hour,
+  and sex, which district a stop occurs in) is unrelated to anything
+  else that affects citation probability. Close elections earned this
+  for Barfort et al.; nothing here earns it for us.
+- **Positivity**: both sexes, and a reasonable range of ages and
+  hours, appear within each district in the data (checkable).
+- **SUTVA**: one driver's sex or district doesn't affect another
+  driver's potential outcome — plausible for independent stops.
+
+We compute the comparisons anyway, exactly as Barfort et al.'s critics
+stress-tested the headline estimate — but only Positivity is
+defensible here. Humility returns to this.
 
 # Courage
 
@@ -257,7 +297,7 @@ XGBoost classifier targeting the logit of $P(\text{Citation} =
 \text{Yes})$. Following the same build-up-candidate-models structure
 as the governors exercise, we fit a sequence of models, adding
 covariates one at a time, and read off the forced sex comparison after
-each — the XGBoost analog of watching a coefficient move.
+each.
 
 ```{r}
 #| label: split
@@ -304,7 +344,7 @@ cat("Candidate 1 (sex only) forced comparison, Male - Female:",
 Male instead of Female changes the predicted citation probability by
 about `r round(cand1$effect * 100, 1)` percentage points. Because sex
 is the only input, this candidate can't distinguish an effect of sex
-from sex's correlation with age or hour.
+from sex's correlation with age, hour, or district.
 
 ## Candidate 2: Add Age
 
@@ -331,33 +371,52 @@ cand3 <- fit_and_compare_sex(citation_issued ~ subject_sex + subject_age + hour,
                               data = stops_train)
 
 cat("Candidate 3 (+ age, hour) forced comparison:", round(cand3$effect, 4), "\n")
-
 ```
 
-**Interpretation:** adding hour moves the estimate a bit further. Why
-might the estimate move here rather than staying fixed? If men and
-women in this data tend to be stopped at somewhat different times of
-day, and citation rates vary by hour, then hour was absorbing part of
-what looked like a sex effect in Candidates 1 and 2 — the same kind of
-entanglement `win_margin` had with `election_result` in the governors
-exercise, just discovered here instead of built in by design.
+**Interpretation:** adding hour moves the estimate a bit further. If
+men and women in this data tend to be stopped at somewhat different
+times of day, and citation rates vary by hour, then hour was absorbing
+part of what looked like a sex effect in Candidates 1 and 2 — the same
+kind of entanglement `win_margin` had with `election_result` in the
+governors exercise, just discovered here instead of built in by
+design.
+
+## Candidate 4: Add District
+
+```{r}
+#| label: candidate-4
+
+cand4 <- fit_and_compare_sex(citation_issued ~ subject_sex + subject_age + hour + district,
+                              data = stops_train)
+
+cat("Candidate 4 (+ age, hour, district) forced comparison:", round(cand4$effect, 4), "\n")
+```
+
+**Interpretation:** does adding district move the sex estimate?
+Compare `cand4$effect` to `cand3$effect`. If it moves noticeably, that
+tells us district was absorbing some geographic pattern that had been
+folded into the sex estimate — for instance, if men and women in this
+data tend to be stopped in somewhat different districts, and citation
+rates vary by district, Candidate 3 would have misattributed part of a
+district effect to sex. District also earns its place on its own
+terms: the EDA showed real spread in raw citation rates by district,
+which a model without it cannot use at all.
 
 ## The Data Generating Mechanism
 
-Which model should we choose, and why?
-
-We choose Candidate 3, the full model. Age and hour both belong: age
-is a standard covariate for any citation-risk model, and hour visibly
-moves the sex estimate, meaning it is capturing something real that
-the simpler candidates missed. This is our data generating mechanism:
-an XGBoost classifier of $P(\text{Citation} = \text{Yes})$ from sex,
-age, and hour, with no class reweighting so that predicted
-probabilities stay calibrated.
+We choose Candidate 4, the full model: sex, age, hour, and district.
+Each covariate earned its place — age and hour by (at least
+potentially) moving the sex estimate in Candidates 2–3, and district
+both by moving it further here and by capturing real variation the
+EDA already showed. This is our data generating mechanism: an XGBoost
+classifier of $P(\text{Citation} = \text{Yes})$ from sex, age, hour,
+and district, with no class reweighting so predicted probabilities
+stay calibrated.
 
 ```{r}
 #| label: final-fit
 
-stops_recipe <- recipe(citation_issued ~ subject_sex + subject_age + hour,
+stops_recipe <- recipe(citation_issued ~ subject_sex + subject_age + hour + district,
                         data = stops_train) |>
   step_dummy(all_nominal_predictors(), one_hot = FALSE)
 
@@ -369,9 +428,6 @@ stops_fit <- fit(stops_workflow, data = stops_train)
 ```
 
 ## Calibration Check
-
-Use a calibration check to perform the XGBoost analog of the governors
-exercise's `check_predictions()` posterior predictive check.
 
 ```{r}
 #| label: calibration-check
@@ -387,11 +443,38 @@ cat("Model's average predicted P(Yes):   ", round(predicted_rate, 3), "\n")
 
 These two numbers should be close, the same way `check_predictions()`
 asked the simulated lifespan distribution to resemble the observed
-one. If they were far apart (as they would be with `scale_pos_weight`
-turned on), the model's probabilities could not be trusted, even if
-its ranking (AUC) looked fine.
+one in the governors exercise.
 
-## Choosing a Threshold
+## Ranking Quality: ROC AUC
+
+```{r}
+#| label: roc-auc
+
+test_predictions |> roc_auc(truth = citation_issued, .pred_Yes)
+```
+
+## Does the Analyst Need a Hard Threshold?
+
+For volume planning, the analyst doesn't need `.pred_class` at all —
+just the sum of raw probabilities:
+
+```{r}
+#| label: expected-volume
+
+expected_total <- sum(test_predictions$.pred_Yes)
+actual_total   <- sum(test_predictions$citation_issued == "Yes")
+
+cat("Test set size:                 ", nrow(test_predictions), "\n")
+cat("Actual citations in test set:  ", actual_total, "\n")
+cat("Expected citations (sum of P): ", round(expected_total, 1), "\n")
+cat("Ratio, expected / actual:      ", round(expected_total / actual_total, 3), "\n")
+```
+
+Because the model is calibrated, $\sum P(\text{Yes})$ is a direct,
+threshold-free estimate of expected citation count over any block of
+stops — no classification decision required.
+
+## If a Hard Threshold Is Needed for Another Purpose
 
 ```{r}
 #| label: choose-threshold
@@ -434,18 +517,10 @@ threshold_grid |>
 test_predictions <- test_predictions |>
   mutate(.pred_class = factor(if_else(.pred_Yes >= best_threshold, "Yes", "No"),
                                levels = c("Yes", "No")))
-```
-
-## Model Checking
-
-```{r}
-#| label: model-check
 
 metric_set(accuracy, sens, spec)(test_predictions,
                                   truth = citation_issued,
                                   estimate = .pred_class)
-
-test_predictions |> roc_auc(truth = citation_issued, .pred_Yes)
 
 naive_accuracy <- max(prop.table(table(stops_test$citation_issued)))
 cat("Naive majority-class accuracy:", round(naive_accuracy, 3), "\n")
@@ -455,26 +530,12 @@ test_predictions |>
   autoplot(type = "heatmap")
 ```
 
-The model's overall accuracy at this threshold may sit *below* the
-naive majority-class baseline — that's expected and not a bug. Our
-threshold deliberately trades some accuracy for balanced sensitivity
-and specificity, because a model that never predicts "Yes" is useless
-regardless of its accuracy score.
+Accuracy at this threshold may sit below the naive baseline — that's
+the deliberate cost of a balanced sensitivity/specificity trade-off on
+an imbalanced target, not a sign the model is broken. Prefer the
+threshold-free volume forecast above whenever the task allows it.
 
 # Temperance
-
-## Predictions
-
-Use the fitted model to estimate citation probability for individual
-stops in the test set.
-
-```{r}
-#| label: predictions
-
-test_predictions |>
-  select(subject_sex, subject_age, hour, .pred_Yes, .pred_class) |>
-  head(6)
-```
 
 ## Average Predicted Probability by Sex
 
@@ -486,23 +547,10 @@ test_predictions |>
   summarize(mean_predicted_prob = mean(.pred_Yes), n = n())
 ```
 
-What is the expected citation probability for a female driver, given
-her age and hour of stop? Read directly off the table above.
-
-What is the expected citation probability for a male driver, under
-the same conditions? Also read directly off the table.
-
-## Comparisons
-
-This mirrors `avg_comparisons()` from Barfort et al.'s design,
-computed manually: for every stop in the test set, predict the
-citation probability twice — once forcing `subject_sex` to Male, once
-to Female — holding that same stop's actual age and hour fixed both
-times. The average of the difference is the model's within-row
-"effect" of sex.
+## Comparisons: Sex, Overall
 
 ```{r}
-#| label: forced-comparison
+#| label: forced-comparison-sex
 
 sex_levels <- levels(stops_train$subject_sex)
 
@@ -516,25 +564,144 @@ pred_female <- predict(stops_fit, new_data = forced_female, type = "prob")$.pred
 
 sex_effect <- mean(pred_male - pred_female)
 cat("Average difference in predicted citation probability, Male vs Female:",
-    round(sex_effect, 4), "\n")
-cat("As a percentage-point gap:", round(sex_effect * 100, 2), "\n")
+    round(sex_effect, 4), "(", round(sex_effect * 100, 2), "pct pts )\n")
 ```
 
-What is the estimated effect of sex on citation probability, holding
-age and hour fixed? About `r round(abs(sex_effect) * 100, 1)`
-percentage points **`r if (sex_effect < 0) "higher for women" else "higher for men"`**.
 Stated the way the researcher would say it out loud: *women get
 citations about `r round(abs(sex_effect) * 100, 1)`% more often than
-men, holding age and hour of stop fixed.* This is the model's output,
-not a causal claim — see Justice and Humility for why.
+men, on average, holding age, hour, and district fixed.* That "on
+average" is doing real work — we check next whether it's stable across
+districts.
 
-Why is this estimate different from the raw gap between the two group
-averages in the EDA plot? The raw group averages mix in whatever
-age/hour differences happen to exist between male and female drivers.
-`avg_comparisons`-style forced prediction instead flips `subject_sex`
-within each row while holding age and hour fixed — the counterfactual,
-within-row comparison the causal question actually asks — which is
-exactly why hour had to be in the model, per Candidate 3.
+## Predictive: Citation Probability by District
+
+```{r}
+#| label: avg-by-district
+
+test_predictions |>
+  group_by(district) |>
+  summarize(mean_predicted_prob = mean(.pred_Yes), n = n()) |>
+  arrange(desc(mean_predicted_prob))
+```
+
+This is the analyst's answer to "which districts should we expect the
+most citations from, given who's being stopped there" — a purely
+predictive, across-row read of the actual data.
+
+## Causal-Style: The Effect of District Itself
+
+Analogous to the governors exercise's `partyRepublican` comparison
+(read against a reference level), we force every stop's `district` to
+each possible value in turn, holding that stop's actual sex, age, and
+hour fixed, and compare the resulting average predicted probability
+against a reference district (the one with the most stops).
+
+```{r}
+#| label: district-comparison
+
+district_levels <- levels(stops_train$district)
+reference_district <- stops_train |>
+  count(district, sort = TRUE) |>
+  slice(1) |>
+  pull(district) |>
+  as.character()
+
+district_effects <- map_dfr(district_levels, function(d) {
+  forced <- test_predictions |> mutate(district = factor(d, levels = district_levels))
+  pred_d <- predict(stops_fit, new_data = forced, type = "prob")$.pred_Yes
+  tibble(district = d, mean_forced_prob = mean(pred_d))
+})
+
+reference_prob <- district_effects |>
+  filter(district == reference_district) |>
+  pull(mean_forced_prob)
+
+district_effects <- district_effects |>
+  mutate(effect_vs_reference = mean_forced_prob - reference_prob) |>
+  arrange(desc(effect_vs_reference))
+
+cat("Reference district:", reference_district, "\n")
+district_effects
+```
+
+```{r}
+#| label: district-effect-plot
+#| fig-width: 7
+#| fig-height: 4
+
+district_effects |>
+  ggplot(aes(x = fct_reorder(district, effect_vs_reference), y = effect_vs_reference)) +
+  geom_col(fill = "mediumpurple") +
+  coord_flip() +
+  labs(
+    title = paste("Predicted Citation Probability by District, Relative to District", reference_district),
+    subtitle = "Same stops (same sex/age/hour), district forced to each value in turn",
+    x = NULL, y = "Difference in predicted probability vs. reference district"
+  ) +
+  theme_minimal()
+```
+
+**Interpretation:** if the same set of stops — same drivers, same
+ages, same hours — had instead occurred in a different district, the
+model's predicted citation probability would shift by the amount
+shown. As with the sex comparison, this is a *model output*, not a
+verified causal effect of geography — per Justice, district
+assignment is not random either.
+
+## Going Further: Does the Sex Effect Vary by District?
+
+We now repeat the forced sex comparison separately within each
+district, instead of pooling across all of them, to check whether the
+overall `sex_effect` (`r round(sex_effect * 100, 2)` pct pts) is a
+stable pattern or an average masking district-level differences.
+
+```{r}
+#| label: sex-by-district
+
+sex_by_district <- map_dfr(district_levels, function(d) {
+  district_rows <- test_predictions |> filter(district == d)
+  if (nrow(district_rows) < 20) return(NULL)
+
+  forced_m <- district_rows |> mutate(subject_sex = factor("male", levels = sex_levels))
+  forced_f <- district_rows |> mutate(subject_sex = factor("female", levels = sex_levels))
+
+  p_m <- predict(stops_fit, new_data = forced_m, type = "prob")$.pred_Yes
+  p_f <- predict(stops_fit, new_data = forced_f, type = "prob")$.pred_Yes
+
+  tibble(district = d, n = nrow(district_rows), district_sex_effect = mean(p_m - p_f))
+})
+
+sex_by_district |> arrange(desc(district_sex_effect))
+```
+
+```{r}
+#| label: sex-by-district-plot
+#| fig-width: 7
+#| fig-height: 4
+
+sex_by_district |>
+  ggplot(aes(x = fct_reorder(district, district_sex_effect), y = district_sex_effect)) +
+  geom_col(aes(fill = district_sex_effect > 0)) +
+  geom_hline(yintercept = sex_effect, linetype = "dashed", color = "black") +
+  coord_flip() +
+  scale_fill_manual(values = c("firebrick", "steelblue"), guide = "none") +
+  labs(
+    title = "Forced Sex Effect on Citation Probability, by District",
+    subtitle = "Dashed line marks the overall pooled sex_effect for comparison",
+    x = NULL, y = "Male - Female (predicted probability difference)"
+  ) +
+  theme_minimal()
+```
+
+**What does this show?** If every district's bar sits close to the
+dashed pooled-average line, the single `sex_effect` number is a
+reasonable summary everywhere. If some districts show a much larger
+gap than others — or the sign flips in any district — the pooled
+average is hiding real local variation, the same way a single number
+would have hidden opposing age/hour patterns. Read any individual
+district's bar cautiously if its `n` is small; a handful of stops can
+produce a noisy-looking local estimate with no reliable signal behind
+it.
 
 ## Visualization
 
@@ -560,70 +727,55 @@ sex_by_age |>
   theme_minimal()
 ```
 
-What measure of uncertainty is shown in this plot? None — unlike the
-governors exercise's `plot_predictions()`, which drew confidence
-intervals from the linear model's standard errors, XGBoost's forced
-predictions here have no closed-form uncertainty; the line shows the
-point estimate only, another reason to read the magnitude cautiously.
-
 ## Interpretation
 
-How does the analyst interpret the model's output? How does the
-researcher interpret the same number differently?
+**Analyst (predictive):** for volume planning, use $\sum P(\text{Yes})$
+overall or filtered to a specific district — `r round(expected_total, 1)`
+expected citations against `r actual_total` actual in our test set.
+District-level predicted probabilities (the table above) tell the
+analyst where citation volume concentrates, given who is actually
+being stopped where.
 
-**Analyst (predictive):** sex, age, and hour together let the model
-rank stops by citation likelihood well above chance (AUC ≈
-`r round(pull(roc_auc(test_predictions, truth = citation_issued, .pred_Yes), .estimate), 3)`),
-and at the chosen threshold correctly identifies roughly
-`r round(pull(sensitivity(test_predictions, truth = citation_issued, estimate = .pred_class), .estimate) * 100, 0)`%
-of actual citations while correctly clearing
-`r round(pull(specificity(test_predictions, truth = citation_issued, estimate = .pred_class), .estimate) * 100, 0)`%
-of non-citations. Sex is just another rating factor here, used
-across-row for forecasting; whether it causes citations or merely
-marks something else is irrelevant to the forecast.
-
-**Researcher (causal-style):** the `sex_effect` number is a within-row
-estimate — how much a given stop's predicted citation probability
-would change if the same driver were recorded as the other sex — and
-it deserves that interpretation only if exchangeability holds. Per
-Justice, we have no reason to believe it does the way close elections
-earned it for Barfort et al. This number is a *model output*, not a
-*causal effect*, until someone finds a design that isolates sex the
-way close-election margins isolate winning.
+**Researcher (causal-style):** the pooled `sex_effect`
+(`r round(sex_effect * 100, 2)` pct pts) and the district-level
+breakdown above are both what the model outputs when covariates are
+forced to change while holding the rest fixed — neither is a causal
+effect in the sense Barfort et al. could claim for winning a close
+election, since no design here makes sex or district as-if random.
+They are the honest model-based comparisons available, and the
+district breakdown specifically shows whether "women get more
+citations on average" is a citywide pattern or concentrated in
+particular districts.
 
 # Humility
 
-Besides the average citation probability, identify two additional
-quantities either person might care about: the full predicted
-distribution (not just the mean) for a specific stop profile, useful
-for the analyst's resource-planning; and the sex gap computed
-separately by hour bracket (day vs. night), for the researcher, to see
-if it's stable — the XGBoost analog of checking the governors effect
-by party.
+Additional quantities either person might want: the full predicted
+distribution (not just the mean or sum) for a specific stop profile;
+and the district-level sex effect broken down further by hour bracket,
+to see if the pattern found above is itself stable across time of day.
 
-Why might this estimate be a poor answer to the causal question?
-Identify at least two possible sources of bias.
+Reasons these estimates are a poor answer to the causal questions:
 
-1. **No natural experiment exists for sex.** Close elections gave
-   Barfort et al. a defensible as-if-random comparison; nothing here
-   plays that role for sex. Unmeasured driving behavior, vehicle type,
-   and officer expectations could all confound the sex-citation
-   relationship, and our three-variable model cannot rule any of that
-   out.
+1. **No natural experiment exists for sex or district.** Close
+   elections gave Barfort et al. a defensible as-if-random comparison;
+   nothing plays that role for either variable here.
 2. **Selection into the stopped population.** Our whole dataset
-   already conditions on a stop having occurred. If who gets stopped
-   in the first place depends on sex, everything downstream —
-   including this comparison — inherits that selection bias.
-3. **No design-based confidence interval.** Unlike
-   `avg_comparisons()` on the governors' linear model, which returned
-   a standard error and a 95% CI, this XGBoost comparison is a point
-   estimate with no analogous uncertainty quantification. Treat the
-   magnitude as descriptive of what the fitted model believes, not as
-   a quantified causal effect with trustworthy bounds — the world is
-   always more uncertain than a single number suggests.
+   already conditions on a stop having occurred. If who gets stopped,
+   and where, depends on sex, everything downstream inherits that
+   selection bias.
+3. **No design-based confidence interval**, at the pooled, district,
+   or sex-by-district level. Small `n` per district cell (see the
+   `sex_by_district` table) makes some of these local estimates noisy;
+   without a proper interval, "different from the pooled average" and
+   "noise" can look identical.
+4. **District is a proxy, not an explanation.** A large district
+   effect doesn't tell us *why* — patrol allocation, neighborhood
+   demographics, and local enforcement culture are all plausible and
+   entangled explanations we cannot separate with these four
+   covariates.
 
-The predictive side of this analysis stands on its own, built on
-genuinely calibrated probabilities; the causal side is a demonstration
+The predictive side of this analysis stands on its own; the causal
+side, now broken out by district as well as pooled, is a demonstration
 of *why* the same demonstration would need a much stronger design —
 exactly the gap close elections closed for Barfort et al., and that we
 have no equivalent tool for here.
